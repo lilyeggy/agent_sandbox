@@ -61,7 +61,7 @@
 
 ## I7. 热视图缓存边界
 
-**陈述**：对每个 `(spec, workspaceID, workspacePath)` key，`len(hot[key]) + hotSpawn[key] <= 1`；`len(hot) <= maxHot`（默认 8）；`Close` 后所有热视图 handle 被销毁。
+**陈述**：对每个 `(spec, workspaceID)` key，`len(hot[key]) + hotSpawn[key] <= 1`；`len(hot) <= maxHot`（默认 8）；`Close` 后所有热视图 handle 被销毁。
 
 **证明**：`EnsureHot` 仅在 `len(hot[key])+hotSpawn[key] == 0` 时递增 `hotSpawn` 并启动一个 `spawnHot`；`finishHotSpawn` 仅在 key 仍存在、未关闭且当前无条目时发布，否则销毁多余 handle，因此每个 key 至多一个 ready + 一个 in-flight 且总和不超 1。新 key 加入前若 `len(hot) >= maxHot` 会按 `hotOrder` 淘汰最旧 key（并销毁其 ready handle；在途 spawn 完成后发现 key 不存在会销毁）。`Close` 清空并销毁 `hot`，在途 spawn 由 `wg.Wait()` 等待并销毁。
 

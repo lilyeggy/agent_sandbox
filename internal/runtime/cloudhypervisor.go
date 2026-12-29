@@ -534,6 +534,7 @@ func (r *CloudHypervisorRuntime) AttachWorkspace(ctx context.Context, handle Han
 	cmd := exec.Command(
 		r.virtiofsdBin,
 		"--shared-dir="+workspacePath,
+		"--cache=never",
 		"--socket-path="+fsSock,
 		"--sandbox=none",
 	)

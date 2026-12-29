@@ -51,6 +51,8 @@ func main() {
 	runtimeName := flag.String("runtime", envOr("SANDBOXD_RUNTIME", "local"), "local | cloud-hypervisor")
 	root := flag.String("root", "", "project root holding bin/, vendor/, images/")
 	warmPool := flag.String("warm-pool", "", "pre-booted warm VM pool sizes, e.g. cpu.small=2,cpu.large=1")
+	fsURL := flag.String("fs-url", envOr("FS_BASE_URL", ""), "external FS base URL (empty = local directory mode)")
+	mountRoot := flag.String("mount-root", envOr("SANDBOXD_MOUNT_ROOT", ""), "host mount root of the external FS (default /run/agentfs when -fs-url is set)")
 	flag.Parse()
 
 	a, err := app.New(app.Options{
@@ -58,6 +60,8 @@ func main() {
 		RuntimeName:   *runtimeName,
 		ProjectRoot:   *root,
 		WarmPoolSizes: parseWarmPool(*warmPool),
+		FSBaseURL:     *fsURL,
+		MountRoot:     *mountRoot,
 	})
 	if err != nil {
 		log.Fatalf("init app: %v", err)
@@ -73,6 +77,10 @@ func main() {
 	fmt.Printf("sandboxd (go) listening on http://%s\n", ln.Addr().String())
 	fmt.Printf("runtime:  %s\n", a.RuntimeName)
 	fmt.Printf("data dir: %s\n", a.DataDir)
+	if a.FSBaseURL != "" {
+		fmt.Printf("fs url:   %s\n", a.FSBaseURL)
+		fmt.Printf("mount:    %s\n", a.MountRoot)
+	}
 	ids := make([]string, 0, len(a.Store.List()))
 	for _, ws := range a.Store.List() {
 		ids = append(ids, ws.ID)

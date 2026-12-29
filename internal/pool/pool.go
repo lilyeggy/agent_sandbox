@@ -21,10 +21,14 @@ type SlotStatus struct {
 }
 
 type hotKey struct {
-	spec          string
-	workspaceID   string
-	workspacePath string
+	spec        string
+	workspaceID string
 }
+
+// PathResolver maps a workspace ID to the host directory that should be shared
+// into a compute instance. The pool keys hot views only by (spec, workspaceID)
+// and resolves the concrete source lazily at pre-attach time.
+type PathResolver func(workspaceID string) (string, error)
 
 type hotEntry struct {
 	handle    runtime.Handle
@@ -49,6 +53,11 @@ type WarmPool struct {
 	maxHot   int
 	closed   bool
 	wg       sync.WaitGroup
+
+	// resolvePath resolves the host directory to share for a workspace ID at
+	// hot-view pre-attach time. nil means "pass an empty path" (fake runtimes
+	// in unit tests ignore it).
+	resolvePath PathResolver
 
 	// retryDelay is the backoff after a failed StartIdle. It is a field so
 	// property tests can set it to zero.
@@ -157,14 +166,22 @@ func (p *WarmPool) Acquire(specName string) (runtime.Handle, bool) {
 	return h, true
 }
 
+// SetPathResolver installs the host-directory resolver used when pre-attaching
+// hot views. It must be called before EnsureHot is used.
+func (p *WarmPool) SetPathResolver(fn PathResolver) {
+	p.mu.Lock()
+	p.resolvePath = fn
+	p.mu.Unlock()
+}
+
 // EnsureHot asynchronously prepares one pre-attached VM for (spec, workspace).
 // It only uses a spare generic warm VM (keeping at least one idle for immediate
 // demand) and requires a pool target of at least 3; otherwise it is a no-op.
-func (p *WarmPool) EnsureHot(specName, workspaceID, workspacePath string) {
-	if workspaceID == "" || workspacePath == "" {
+func (p *WarmPool) EnsureHot(specName, workspaceID string) {
+	if workspaceID == "" {
 		return
 	}
-	key := hotKey{spec: specName, workspaceID: workspaceID, workspacePath: workspacePath}
+	key := hotKey{spec: specName, workspaceID: workspaceID}
 	var evicted []runtime.Handle
 	p.mu.Lock()
 	if p.closed || p.maxHot <= 0 || p.sizes[specName] < 3 {
@@ -209,12 +226,23 @@ func (p *WarmPool) spawnHot(key hotKey) {
 		p.idle[key.spec] = list[:len(list)-1]
 		p.cond.Broadcast()
 	}
+	resolve := p.resolvePath
 	p.mu.Unlock()
 	if handle == nil {
 		p.finishHotSpawn(key, nil, nil)
 		return
 	}
-	breakdown, err := p.rt.AttachWorkspace(context.Background(), handle, key.workspaceID, key.workspacePath)
+	workspacePath := ""
+	if resolve != nil {
+		path, err := resolve(key.workspaceID)
+		if err != nil {
+			_ = handle.Destroy()
+			p.finishHotSpawn(key, nil, nil)
+			return
+		}
+		workspacePath = path
+	}
+	breakdown, err := p.rt.AttachWorkspace(context.Background(), handle, key.workspaceID, workspacePath)
 	if err != nil {
 		_ = handle.Destroy()
 		p.finishHotSpawn(key, nil, nil)
@@ -257,13 +285,13 @@ func copyTimings(in map[string]float64) map[string]float64 {
 	return out
 }
 
-func (p *WarmPool) AcquireHot(specName, workspaceID, workspacePath string) (runtime.Handle, map[string]float64, bool) {
+func (p *WarmPool) AcquireHot(specName, workspaceID string) (runtime.Handle, map[string]float64, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
 		return nil, nil, false
 	}
-	key := hotKey{spec: specName, workspaceID: workspaceID, workspacePath: workspacePath}
+	key := hotKey{spec: specName, workspaceID: workspaceID}
 	list := p.hot[key]
 	if len(list) == 0 {
 		return nil, nil, false
@@ -274,8 +302,8 @@ func (p *WarmPool) AcquireHot(specName, workspaceID, workspacePath string) (runt
 	return e.handle, copyTimings(e.breakdown), true
 }
 
-func (p *WarmPool) WaitHot(specName, workspaceID, workspacePath string, timeout time.Duration) bool {
-	key := hotKey{spec: specName, workspaceID: workspaceID, workspacePath: workspacePath}
+func (p *WarmPool) WaitHot(specName, workspaceID string, timeout time.Duration) bool {
+	key := hotKey{spec: specName, workspaceID: workspaceID}
 	deadline := time.Now().Add(timeout)
 	for {
 		p.mu.Lock()

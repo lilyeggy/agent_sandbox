@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"math"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -123,6 +124,32 @@ type Manager struct {
 	mu       sync.RWMutex
 	computes map[string]*Compute
 	closed   bool
+
+	// mountRoot is the host directory where an external FS exposes each
+	// workspace as <mountRoot>/<workspaceID>. Empty means local-directory
+	// mode, where mountSource returns ws.Path.
+	mountRoot string
+}
+
+// SetMountRoot configures the host mount root for external-FS mode. It must
+// be called before serving requests.
+func (m *Manager) SetMountRoot(root string) {
+	m.mu.Lock()
+	m.mountRoot = root
+	m.mu.Unlock()
+}
+
+// mountSource returns the host directory that virtiofsd should share for ws.
+// In external-FS mode this is <mountRoot>/<ws.ID>; in local mode it is the
+// workspace directory itself.
+func (m *Manager) mountSource(ws *workspace.Workspace) string {
+	m.mu.RLock()
+	root := m.mountRoot
+	m.mu.RUnlock()
+	if root != "" {
+		return path.Join(root, ws.ID)
+	}
+	return ws.Path
 }
 
 func NewManager(store *workspace.Store, rt runtime.Runtime, m *metrics.Metrics, warmPoolSizes map[string]int) (*Manager, error) {
@@ -137,13 +164,26 @@ func NewManager(store *workspace.Store, rt runtime.Runtime, m *metrics.Metrics, 
 			return nil, err
 		}
 	}
-	return &Manager{
+	mgr := &Manager{
 		store:    store,
 		rt:       rt,
 		metrics:  m,
 		pool:     wp,
 		computes: map[string]*Compute{},
-	}, nil
+	}
+	if wp != nil {
+		// The pool keys hot views by (spec, workspaceID); it resolves the
+		// host directory to share lazily through the manager so the pool
+		// itself stays independent of storage paths.
+		wp.SetPathResolver(func(workspaceID string) (string, error) {
+			ws, err := store.Get(workspaceID)
+			if err != nil {
+				return "", err
+			}
+			return mgr.mountSource(ws), nil
+		})
+	}
+	return mgr, nil
 }
 
 func (m *Manager) RuntimeName() string { return m.rt.Name() }
@@ -174,7 +214,7 @@ func (m *Manager) WaitHot(workspaceID, specName string, timeout time.Duration) b
 	if err != nil {
 		return false
 	}
-	return m.pool.WaitHot(specName, ws.ID, ws.Path, timeout)
+	return m.pool.WaitHot(specName, ws.ID, timeout)
 }
 
 func round2(v float64) float64 { return math.Round(v*100) / 100 }
@@ -234,7 +274,7 @@ func (m *Manager) Attach(ctx context.Context, workspaceID, specName string) (*Co
 	// Fast path: a hot view already has virtiofsd running and /workspace
 	// mounted inside a pre-booted VM. Acquiring it is just a map lookup.
 	if m.pool != nil {
-		if h, bd, ok := m.pool.AcquireHot(specName, ws.ID, ws.Path); ok {
+		if h, bd, ok := m.pool.AcquireHot(specName, ws.ID); ok {
 			handle = h
 			breakdown = bd
 			warmHit = true
@@ -256,7 +296,7 @@ func (m *Manager) Attach(ctx context.Context, workspaceID, specName string) (*Co
 		computeID = handle.ComputeID()
 	}
 	if breakdown == nil {
-		breakdown, err = m.rt.AttachWorkspace(ctx, handle, ws.ID, ws.Path)
+		breakdown, err = m.rt.AttachWorkspace(ctx, handle, ws.ID, m.mountSource(ws))
 		if err != nil {
 			_ = handle.Destroy()
 			return nil, AttachMeta{}, apierr.New(500, "worker_error", err.Error())
@@ -287,7 +327,7 @@ func (m *Manager) Attach(ctx context.Context, workspaceID, specName string) (*Co
 	m.mu.Unlock()
 	// Refill the hot cache in the background while this compute runs.
 	if m.pool != nil {
-		m.pool.EnsureHot(specName, ws.ID, ws.Path)
+		m.pool.EnsureHot(specName, ws.ID)
 	}
 	return c, AttachMeta{AttachMs: c.AttachMs, WarmHit: warmHit, Breakdown: breakdown}, nil
 }

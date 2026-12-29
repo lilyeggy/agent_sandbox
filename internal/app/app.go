@@ -17,17 +17,28 @@ type Options struct {
 	Runtime       runtime.Runtime
 	ProjectRoot   string
 	WarmPoolSizes map[string]int
+	FSBaseURL     string
+	MountRoot     string
 }
+
+// DefaultMountRoot is the host directory where the external FS exposes
+// per-workspace subdirectories when no explicit mount root is configured.
+const DefaultMountRoot = "/run/agentfs"
 
 type App struct {
 	DataDir     string
 	RuntimeName string
+	FSBaseURL   string
+	MountRoot   string
 	Store       *workspace.Store
 	Metrics     *metrics.Metrics
 	Manager     *compute.Manager
 }
 
 func New(opts Options) (*App, error) {
+	if opts.FSBaseURL != "" && opts.MountRoot == "" {
+		opts.MountRoot = DefaultMountRoot
+	}
 	root := opts.ProjectRoot
 	if root == "" {
 		root = os.Getenv("SANDBOXD_ROOT")
@@ -84,9 +95,16 @@ func New(opts Options) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	if opts.FSBaseURL != "" {
+		// FS mode: virtiofsd shares <MountRoot>/<ws.ID> instead of the local
+		// workspace directory. Local mode keeps mountSource == ws.Path.
+		mgr.SetMountRoot(opts.MountRoot)
+	}
 	return &App{
 		DataDir:     dataDir,
 		RuntimeName: rt.Name(),
+		FSBaseURL:   opts.FSBaseURL,
+		MountRoot:   opts.MountRoot,
 		Store:       store,
 		Metrics:     m,
 		Manager:     mgr,
