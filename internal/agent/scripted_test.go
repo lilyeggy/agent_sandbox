@@ -92,10 +92,18 @@ func newRealVMAgentServer(t *testing.T) (*Client, *app.App, func()) {
 		}
 		root = abs
 	}
+	// Optional FS mode for real-machine integration (see SANDBOXD_TEST_FS_URL).
+	fsURL := os.Getenv("SANDBOXD_TEST_FS_URL")
+	mountRoot := os.Getenv("SANDBOXD_TEST_MOUNT_ROOT")
+	if fsURL != "" && mountRoot == "" {
+		mountRoot = "/run/agentfs"
+	}
 	a, err := app.New(app.Options{
 		DataDir:     t.TempDir(),
 		RuntimeName: "cloud-hypervisor",
 		ProjectRoot: root,
+		FSBaseURL:   fsURL,
+		MountRoot:   mountRoot,
 	})
 	if err != nil {
 		t.Fatal(err)

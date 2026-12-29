@@ -31,9 +31,23 @@ func newRealVMManager(t *testing.T, warm map[string]int) (*Manager, *workspace.S
 		}
 		root = abs
 	}
-	store, err := workspace.NewStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
+	// Optional FS mode for real-machine integration: point the manager at an
+	// external FS (e.g. http://127.0.0.1:8790 with FUSE root /run/agentfs) so
+	// the same VM mount path is exercised against the FS HTTP API.
+	fsURL := os.Getenv("SANDBOXD_TEST_FS_URL")
+	mountRoot := os.Getenv("SANDBOXD_TEST_MOUNT_ROOT")
+	var store *workspace.Store
+	var err error
+	if fsURL != "" {
+		if mountRoot == "" {
+			mountRoot = "/run/agentfs"
+		}
+		store = workspace.NewFSStore(fsURL, mountRoot)
+	} else {
+		store, err = workspace.NewStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	rt, err := runtime.NewCloudHypervisorRuntime(root)
 	if err != nil {
@@ -42,6 +56,9 @@ func newRealVMManager(t *testing.T, warm map[string]int) (*Manager, *workspace.S
 	mgr, err := NewManager(store, rt, &metrics.Metrics{}, warm)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if fsURL != "" {
+		mgr.SetMountRoot(mountRoot)
 	}
 	t.Cleanup(func() {
 		mgr.Close()
