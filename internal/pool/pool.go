@@ -201,6 +201,9 @@ func (p *WarmPool) EnsureHot(specName, workspaceID string) {
 				evicted = append(evicted, e.handle)
 			}
 			delete(p.hot, old)
+			// Invalidate any in-flight spawn for the evicted key so it cannot
+			// publish a stale view if the key is re-added before it finishes.
+			p.hotGen[old]++
 		}
 		p.hot[key] = nil
 		p.hotOrder = append(p.hotOrder, key)

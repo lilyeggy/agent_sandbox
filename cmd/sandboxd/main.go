@@ -81,8 +81,9 @@ func main() {
 		fmt.Printf("fs url:   %s\n", a.FSBaseURL)
 		fmt.Printf("mount:    %s\n", a.MountRoot)
 	}
-	ids := make([]string, 0, len(a.Store.List()))
-	for _, ws := range a.Store.List() {
+	wsList := a.Store.List()
+	ids := make([]string, 0, len(wsList))
+	for _, ws := range wsList {
 		ids = append(ids, ws.ID)
 	}
 	fmt.Printf("workspaces: %v\n", ids)

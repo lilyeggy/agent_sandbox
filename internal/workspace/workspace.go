@@ -254,12 +254,13 @@ func (s *Store) Delete(id string) error {
 		return s.fs.DeleteWorkspace(context.Background(), id)
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	ws, ok := s.workspaces[id]
 	if !ok {
+		s.mu.Unlock()
 		return apierr.Newf(404, "not_found", "workspace not found: %s", id)
 	}
 	delete(s.workspaces, id)
+	s.mu.Unlock()
 	return os.RemoveAll(ws.Path)
 }
 

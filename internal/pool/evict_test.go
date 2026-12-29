@@ -1,6 +1,7 @@
 package pool
 
 import (
+	"sync"
 	"testing"
 	"time"
 
@@ -168,4 +169,115 @@ func TestEvictWorkspaceUnknownOrEmptyIsNoop(t *testing.T) {
 	}
 	p.Close()
 	var _ runtime.Handle
+}
+
+// TestConcurrentHotAcquireEnsureAndEvict exercises AcquireHot/EnsureHot racing
+// with EvictWorkspace on the same (spec, workspaceID) key. Run with -race.
+// Invariants: a handle returned by AcquireHot is never already destroyed; no
+// map race/panic; eviction leaves no entry or leaked handle behind.
+func TestConcurrentHotAcquireEnsureAndEvict(t *testing.T) {
+	rt := &fakeRuntime{delay: 50 * time.Microsecond, attachDelay: 200 * time.Microsecond}
+	p, err := New(rt, map[string]int{"cpu.small": 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.retryDelay = 0
+	p.SetPathResolver(func(id string) (string, error) { return "/workspaces/" + id, nil })
+	if !p.WaitReady(5 * time.Second) {
+		t.Fatalf("warm up timeout: %+v", p.Status())
+	}
+
+	const workers = 6
+	stop := make(chan struct{})
+	var acquired []runtime.Handle
+	var acqMu sync.Mutex
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				p.EnsureHot("cpu.small", "w1")
+				if h, _, ok := p.AcquireHot("cpu.small", "w1"); ok {
+					fh, ok := h.(*fakeHandle)
+					if !ok {
+						t.Errorf("unexpected handle type %T", h)
+						return
+					}
+					if fh.destroyed.Load() != 0 {
+						t.Errorf("AcquireHot returned an already-destroyed handle %s", fh.id)
+					}
+					acqMu.Lock()
+					acquired = append(acquired, h)
+					acqMu.Unlock()
+				}
+				time.Sleep(50 * time.Microsecond)
+			}
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			p.EvictWorkspace("w1")
+			time.Sleep(100 * time.Microsecond)
+		}
+	}()
+
+	time.Sleep(250 * time.Millisecond)
+	close(stop)
+	wg.Wait()
+
+	// Handles returned by AcquireHot were removed from the pool map under the
+	// lock, so eviction must never have destroyed them while held.
+	for _, h := range acquired {
+		fh := h.(*fakeHandle)
+		if fh.destroyed.Load() != 0 {
+			t.Fatalf("acquired handle %s was destroyed while owned by the caller", fh.id)
+		}
+		_ = h.Destroy()
+	}
+
+	// Final eviction: no entry for w1, and every in-flight spawn (if any)
+	// drains without publishing or leaking a handle.
+	key := hotKey{spec: "cpu.small", workspaceID: "w1"}
+	p.EvictWorkspace("w1")
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		p.mu.Lock()
+		_, inMap := p.hot[key]
+		spawn := p.hotSpawn[key]
+		p.mu.Unlock()
+		if !inMap && spawn == 0 {
+			break
+		}
+		if inMap && spawn == 0 {
+			// An EnsureHot that ran right before stop may have published after
+			// our final evict; evict once more.
+			p.EvictWorkspace("w1")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	p.mu.Lock()
+	_, inMap := p.hot[key]
+	spawn := p.hotSpawn[key]
+	p.mu.Unlock()
+	if inMap || spawn != 0 {
+		t.Fatalf("after final eviction: hot entry present=%v in-flight=%d", inMap, spawn)
+	}
+
+	p.Close()
+	if live := rt.live.Load(); live != 0 {
+		t.Fatalf("leaked handles after close: live=%d", live)
+	}
 }

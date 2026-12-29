@@ -202,6 +202,38 @@ func TestFSHTTPAgentClientFlow(t *testing.T) {
 	if computes, err := c.ListComputes(ctx); err != nil || len(computes) != 0 {
 		t.Fatalf("computes = %+v err=%v", computes, err)
 	}
+
+	// ListFiles, conditional GET (304), MoveFile and DeleteFile success paths
+	// (the same client methods wsctl's list/state/mv/rm subcommands use).
+	entries, err := c.ListFiles(ctx, "w1", "")
+	if err != nil {
+		t.Fatalf("list files: %v", err)
+	}
+	names := map[string]bool{}
+	for _, e := range entries {
+		names[e.Name] = true
+	}
+	if !names["plan.md"] || !names["only-w1.txt"] || !names[".agent"] {
+		t.Fatalf("list entries = %+v", entries)
+	}
+	if _, notModified, err := c.GetStateConditional(ctx, "w1", still.ETag); err != nil || !notModified {
+		t.Fatalf("conditional GET with current etag: notModified=%v err=%v", notModified, err)
+	}
+	if _, notModified, err := c.GetStateConditional(ctx, "w1", "some-other-etag"); err != nil || notModified {
+		t.Fatalf("conditional GET with stale etag: notModified=%v err=%v", notModified, err)
+	}
+	if err := c.MoveFile(ctx, "w1", "only-w1.txt", "renamed.txt", false); err != nil {
+		t.Fatalf("move file: %v", err)
+	}
+	if data, err := c.ReadFile(ctx, "w1", "renamed.txt"); err != nil || string(data) != "x" {
+		t.Fatalf("renamed file = %q err=%v", data, err)
+	}
+	if err := c.DeleteFile(ctx, "w1", "renamed.txt", false); err != nil {
+		t.Fatalf("delete file: %v", err)
+	}
+	if _, err := c.ReadFile(ctx, "w1", "renamed.txt"); err == nil {
+		t.Fatal("deleted file should be gone")
+	}
 }
 
 func TestFSHTTPDeleteWorkspaceInUse(t *testing.T) {
