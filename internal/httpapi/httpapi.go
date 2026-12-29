@@ -167,6 +167,15 @@ func (s *Server) getWorkspace(w http.ResponseWriter, r *http.Request) error {
 
 func (s *Server) deleteWorkspace(w http.ResponseWriter, r *http.Request) error {
 	id := r.PathValue("id")
+	if _, err := s.app.Store.Get(id); err != nil {
+		return err
+	}
+	if s.app.Manager != nil {
+		if s.app.Manager.HasAttachedWorkspace(id) {
+			return apierr.Newf(409, "workspace_in_use", "workspace %s still has attached computes; detach them first", id)
+		}
+		s.app.Manager.EvictHotWorkspace(id)
+	}
 	if err := s.app.Store.Delete(id); err != nil {
 		return err
 	}
@@ -176,9 +185,12 @@ func (s *Server) deleteWorkspace(w http.ResponseWriter, r *http.Request) error {
 func (s *Server) readFile(w http.ResponseWriter, r *http.Request) error {
 	id := r.PathValue("id")
 	rel := r.URL.Query().Get("path")
-	data, err := s.app.Store.Read(id, rel)
+	data, etag, err := s.app.Store.ReadFile(id, rel)
 	if err != nil {
 		return err
+	}
+	if etag != "" {
+		w.Header().Set("ETag", etag)
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.WriteHeader(200)
@@ -186,21 +198,31 @@ func (s *Server) readFile(w http.ResponseWriter, r *http.Request) error {
 	return err
 }
 
+const maxWriteBody = 64 << 20
+
 func (s *Server) writeFile(w http.ResponseWriter, r *http.Request) error {
 	id := r.PathValue("id")
 	rel := r.URL.Query().Get("path")
 	if rel == "" {
 		return apierr.New(400, "bad_request", "query parameter 'path' is required")
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxWriteBody)
 	data, err := io.ReadAll(r.Body)
 	if err != nil {
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			return apierr.Newf(413, "too_large", "request body exceeds %d bytes", mbe.Limit)
+		}
 		return err
 	}
-	n, err := s.app.Store.Write(id, rel, data)
+	n, etag, err := s.app.Store.WriteFile(id, rel, data, stateWriteOptions(r))
 	if err != nil {
 		return err
 	}
-	return writeJSON(w, 200, map[string]any{"workspace": id, "path": rel, "bytes": n})
+	if etag != "" {
+		w.Header().Set("ETag", etag)
+	}
+	return writeJSON(w, 200, map[string]any{"workspace": id, "path": rel, "bytes": n, "etag": etag})
 }
 
 func (s *Server) listFiles(w http.ResponseWriter, r *http.Request) error {

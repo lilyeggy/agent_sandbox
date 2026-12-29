@@ -15,11 +15,12 @@ import (
 )
 
 type fakeHandle struct {
-	id        string
-	live      *atomic.Int32
-	destroyed atomic.Int32
-	mu        sync.Mutex
-	attached  bool
+	id         string
+	live       *atomic.Int32
+	destroyed  atomic.Int32
+	mu         sync.Mutex
+	attached   bool
+	attachedWS string
 }
 
 func (h *fakeHandle) ComputeID() string { return h.id }
@@ -38,10 +39,11 @@ func (h *fakeHandle) Destroy() error {
 }
 
 type fakeRuntime struct {
-	delay     time.Duration
-	failFirst atomic.Int32
-	created   atomic.Int32
-	live      atomic.Int32
+	delay       time.Duration
+	attachDelay time.Duration
+	failFirst   atomic.Int32
+	created     atomic.Int32
+	live        atomic.Int32
 }
 
 func (f *fakeRuntime) Name() string { return "fake" }
@@ -65,12 +67,20 @@ func (f *fakeRuntime) AttachWorkspace(ctx context.Context, h runtime.Handle, wor
 	if !ok {
 		return nil, fmt.Errorf("bad handle")
 	}
+	if f.attachDelay > 0 {
+		select {
+		case <-time.After(f.attachDelay):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	fh.mu.Lock()
 	defer fh.mu.Unlock()
 	if fh.attached {
 		return nil, fmt.Errorf("already attached")
 	}
 	fh.attached = true
+	fh.attachedWS = workspaceID
 	return map[string]float64{"fake_ms": 0.1}, nil
 }
 func (f *fakeRuntime) Start(ctx context.Context, computeID string, spec models.Spec, workspaceID, workspacePath string) (runtime.Handle, error) {

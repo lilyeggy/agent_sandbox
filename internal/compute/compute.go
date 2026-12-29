@@ -202,6 +202,31 @@ func (m *Manager) WarmUp(timeout time.Duration) bool {
 	return m.pool.WaitReady(timeout)
 }
 
+// HasAttachedWorkspace reports whether workspaceID still has a compute that is
+// attached or detaching. Deleting a workspace in that state is refused.
+func (m *Manager) HasAttachedWorkspace(workspaceID string) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, c := range m.computes {
+		if c.WorkspaceID == workspaceID && (c.State == "attached" || c.State == "detaching") {
+			return true
+		}
+	}
+	return false
+}
+
+// EvictHotWorkspace drops cached hot views (pre-attached VMs) for workspaceID
+// and destroys them. It is called before deleting a workspace so no cached VM
+// keeps a mount of a deleted directory.
+func (m *Manager) EvictHotWorkspace(workspaceID string) {
+	m.mu.RLock()
+	wp := m.pool
+	m.mu.RUnlock()
+	if wp != nil {
+		wp.EvictWorkspace(workspaceID)
+	}
+}
+
 // WaitHot blocks until a pre-attached ("hot") view for workspace is ready.
 func (m *Manager) WaitHot(workspaceID, specName string, timeout time.Duration) bool {
 	if m.pool == nil {

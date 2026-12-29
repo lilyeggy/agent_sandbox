@@ -65,9 +65,15 @@ func New(opts Options) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	store, err := workspace.NewStore(dataDir)
-	if err != nil {
-		return nil, err
+	var store *workspace.Store
+	if opts.FSBaseURL != "" {
+		// External FS mode: no local data directory is scanned or created.
+		store = workspace.NewFSStore(opts.FSBaseURL, opts.MountRoot)
+	} else {
+		store, err = workspace.NewStore(dataDir)
+		if err != nil {
+			return nil, err
+		}
 	}
 	m := &metrics.Metrics{}
 	rt := opts.Runtime

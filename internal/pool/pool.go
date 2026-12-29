@@ -50,9 +50,13 @@ type WarmPool struct {
 	hot      map[hotKey][]hotEntry
 	hotSpawn map[hotKey]int
 	hotOrder []hotKey
-	maxHot   int
-	closed   bool
-	wg       sync.WaitGroup
+	// hotGen is bumped when a key is evicted; in-flight spawns carry the
+	// generation they were started with and drop their handle if it changed,
+	// so an evicted key's late spawn can never publish a stale hot view.
+	hotGen map[hotKey]uint64
+	maxHot int
+	closed bool
+	wg     sync.WaitGroup
 
 	// resolvePath resolves the host directory to share for a workspace ID at
 	// hot-view pre-attach time. nil means "pass an empty path" (fake runtimes
@@ -74,6 +78,7 @@ func New(rt runtime.Runtime, sizes map[string]int) (*WarmPool, error) {
 		spawning:   map[string]int{},
 		hot:        map[hotKey][]hotEntry{},
 		hotSpawn:   map[hotKey]int{},
+		hotGen:     map[hotKey]uint64{},
 		maxHot:     defaultMaxHotWorkspaces,
 		retryDelay: 500 * time.Millisecond,
 	}
@@ -207,16 +212,17 @@ func (p *WarmPool) EnsureHot(specName, workspaceID string) {
 		}
 		return
 	}
+	gen := p.hotGen[key]
 	p.hotSpawn[key]++
 	p.wg.Add(1)
 	p.mu.Unlock()
 	for _, h := range evicted {
 		_ = h.Destroy()
 	}
-	go p.spawnHot(key)
+	go p.spawnHot(key, gen)
 }
 
-func (p *WarmPool) spawnHot(key hotKey) {
+func (p *WarmPool) spawnHot(key hotKey, gen uint64) {
 	defer p.wg.Done()
 	var handle runtime.Handle
 	p.mu.Lock()
@@ -229,7 +235,7 @@ func (p *WarmPool) spawnHot(key hotKey) {
 	resolve := p.resolvePath
 	p.mu.Unlock()
 	if handle == nil {
-		p.finishHotSpawn(key, nil, nil)
+		p.finishHotSpawn(key, gen, nil, nil)
 		return
 	}
 	workspacePath := ""
@@ -237,7 +243,7 @@ func (p *WarmPool) spawnHot(key hotKey) {
 		path, err := resolve(key.workspaceID)
 		if err != nil {
 			_ = handle.Destroy()
-			p.finishHotSpawn(key, nil, nil)
+			p.finishHotSpawn(key, gen, nil, nil)
 			return
 		}
 		workspacePath = path
@@ -245,13 +251,13 @@ func (p *WarmPool) spawnHot(key hotKey) {
 	breakdown, err := p.rt.AttachWorkspace(context.Background(), handle, key.workspaceID, workspacePath)
 	if err != nil {
 		_ = handle.Destroy()
-		p.finishHotSpawn(key, nil, nil)
+		p.finishHotSpawn(key, gen, nil, nil)
 		return
 	}
-	p.finishHotSpawn(key, handle, breakdown)
+	p.finishHotSpawn(key, gen, handle, breakdown)
 }
 
-func (p *WarmPool) finishHotSpawn(key hotKey, handle runtime.Handle, breakdown map[string]float64) {
+func (p *WarmPool) finishHotSpawn(key hotKey, gen uint64, handle runtime.Handle, breakdown map[string]float64) {
 	p.mu.Lock()
 	if n := p.hotSpawn[key] - 1; n <= 0 {
 		delete(p.hotSpawn, key)
@@ -260,7 +266,7 @@ func (p *WarmPool) finishHotSpawn(key hotKey, handle runtime.Handle, breakdown m
 	}
 	var extra runtime.Handle
 	if handle != nil {
-		if p.closed {
+		if p.closed || p.hotGen[key] != gen {
 			extra = handle
 		} else if _, ok := p.hot[key]; !ok {
 			extra = handle
@@ -274,6 +280,45 @@ func (p *WarmPool) finishHotSpawn(key hotKey, handle runtime.Handle, breakdown m
 	p.mu.Unlock()
 	if extra != nil {
 		_ = extra.Destroy()
+	}
+}
+
+// EvictWorkspace removes and destroys all cached hot views for workspaceID,
+// leaving other workspaces' entries untouched. In-flight spawns for evicted
+// keys are invalidated via hotGen and destroy their handles on completion.
+func (p *WarmPool) EvictWorkspace(workspaceID string) {
+	if workspaceID == "" {
+		return
+	}
+	var evicted []runtime.Handle
+	p.mu.Lock()
+	if !p.closed {
+		removed := false
+		for key, list := range p.hot {
+			if key.workspaceID != workspaceID {
+				continue
+			}
+			removed = true
+			p.hotGen[key]++
+			for _, e := range list {
+				evicted = append(evicted, e.handle)
+			}
+			delete(p.hot, key)
+		}
+		if removed {
+			order := p.hotOrder[:0]
+			for _, k := range p.hotOrder {
+				if k.workspaceID != workspaceID {
+					order = append(order, k)
+				}
+			}
+			p.hotOrder = order
+			p.cond.Broadcast()
+		}
+	}
+	p.mu.Unlock()
+	for _, h := range evicted {
+		_ = h.Destroy()
 	}
 }
 

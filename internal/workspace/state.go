@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"agent-sandbox/internal/apierr"
 )
@@ -102,9 +104,82 @@ func (s *Store) readState(id string) (AgentState, error) {
 
 // GetState returns the agent state document, or an empty non-existent state.
 func (s *Store) GetState(id string) (AgentState, error) {
+	if s.fs != nil {
+		return s.getFSState(id)
+	}
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
 	return s.readState(id)
+}
+
+// getFSState reads the state document through the FS API. A missing state
+// document (no ETag) maps to Exists=false / empty State, matching readState.
+func (s *Store) getFSState(id string) (AgentState, error) {
+	data, etag, err := s.fs.GetState(context.Background(), id)
+	if err != nil {
+		return AgentState{}, err
+	}
+	st := AgentState{
+		Workspace: id,
+		Path:      StatePath,
+		State:     map[string]any{},
+	}
+	if etag == "" {
+		return st, nil
+	}
+	st.Exists = true
+	st.ETag = etag
+	st.UpdatedAt = float64(time.Now().UnixNano()) / 1e9
+	if len(bytes.TrimSpace(data)) > 0 {
+		if err := json.Unmarshal(data, &st.State); err != nil || st.State == nil {
+			return AgentState{}, &apierr.Error{
+				Status:  500,
+				Code:    "state_corrupt",
+				Message: "agent state is not a JSON object",
+			}
+		}
+	}
+	return st, nil
+}
+
+func (s *Store) putFSState(id string, obj map[string]any, opts StateWriteOptions, patch bool) (AgentState, error) {
+	if obj == nil {
+		obj = map[string]any{}
+	}
+	body, err := json.Marshal(obj)
+	if err != nil {
+		return AgentState{}, apierr.Newf(400, "bad_request", "state is not JSON serializable: %v", err)
+	}
+	var (
+		data []byte
+		etag string
+	)
+	if patch {
+		data, etag, err = s.fs.PatchState(context.Background(), id, body, opts.IfMatch, opts.IfNoneMatch)
+	} else {
+		data, etag, err = s.fs.PutState(context.Background(), id, body, opts.IfMatch, opts.IfNoneMatch)
+	}
+	if err != nil {
+		return AgentState{}, err
+	}
+	st := AgentState{
+		Workspace: id,
+		Path:      StatePath,
+		Exists:    true,
+		ETag:      etag,
+		UpdatedAt: float64(time.Now().UnixNano()) / 1e9,
+		State:     map[string]any{},
+	}
+	if len(bytes.TrimSpace(data)) > 0 {
+		if err := json.Unmarshal(data, &st.State); err != nil || st.State == nil {
+			return AgentState{}, &apierr.Error{
+				Status:  500,
+				Code:    "state_corrupt",
+				Message: "agent state is not a JSON object",
+			}
+		}
+	}
+	return st, nil
 }
 
 func checkStateConditions(cur AgentState, opts StateWriteOptions) error {
@@ -151,6 +226,9 @@ func (s *Store) putStateLocked(id string, state map[string]any, opts StateWriteO
 
 // PutState replaces the whole agent state document with optional CAS headers.
 func (s *Store) PutState(id string, state map[string]any, opts StateWriteOptions) (AgentState, error) {
+	if s.fs != nil {
+		return s.putFSState(id, state, opts, false)
+	}
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
 	return s.putStateLocked(id, state, opts)
@@ -185,6 +263,9 @@ func mergePatch(target, patch map[string]any) map[string]any {
 
 // PatchState applies an RFC 7396 JSON merge-patch to the state document.
 func (s *Store) PatchState(id string, patch map[string]any, opts StateWriteOptions) (AgentState, error) {
+	if s.fs != nil {
+		return s.putFSState(id, patch, opts, true)
+	}
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
 	cur, err := s.readState(id)
@@ -211,6 +292,27 @@ type TreeEntry struct {
 
 // Tree lists a workspace subtree recursively (without following symlinks).
 func (s *Store) Tree(id, rel string) ([]TreeEntry, error) {
+	if s.fs != nil {
+		if err := validateFSRel(rel); err != nil {
+			return nil, err
+		}
+		entries, err := s.fs.Tree(context.Background(), id, rel)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]TreeEntry, 0, len(entries))
+		for _, e := range entries {
+			out = append(out, TreeEntry{
+				Path:  e.Path,
+				Name:  e.Name,
+				Type:  e.Type,
+				Size:  e.Size,
+				Mtime: float64(e.Mtime),
+			})
+		}
+		sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+		return out, nil
+	}
 	ws, err := s.Get(id)
 	if err != nil {
 		return nil, err
@@ -268,6 +370,12 @@ func (s *Store) Tree(id, rel string) ([]TreeEntry, error) {
 
 // DeleteFile removes a file or directory inside the workspace.
 func (s *Store) DeleteFile(id, rel string, recursive bool) error {
+	if s.fs != nil {
+		if err := validateFSRel(rel); err != nil {
+			return err
+		}
+		return s.fs.Delete(context.Background(), id, rel, recursive)
+	}
 	ws, err := s.Get(id)
 	if err != nil {
 		return err
@@ -304,6 +412,15 @@ func (s *Store) DeleteFile(id, rel string, recursive bool) error {
 
 // Move renames a file or directory inside the workspace.
 func (s *Store) Move(id, from, to string, overwrite bool) error {
+	if s.fs != nil {
+		if err := validateFSRel(from); err != nil {
+			return err
+		}
+		if err := validateFSRel(to); err != nil {
+			return err
+		}
+		return s.fs.Move(context.Background(), id, from, to, overwrite)
+	}
 	ws, err := s.Get(id)
 	if err != nil {
 		return err
