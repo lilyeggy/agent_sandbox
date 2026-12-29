@@ -1,0 +1,19 @@
+# runtime data / workspaces
+data/
+*.log
+*.db
+
+# downloaded toolchains, binaries, images
+.tmp_dl/
+bin/
+*.exe
+*.ext4
+*.img
+*.qcow2
+*.cpio.gz
+*.tar.gz
+rootfs/
+
+# editor / OS noise
+.DS_Store
+Thumbs.db
