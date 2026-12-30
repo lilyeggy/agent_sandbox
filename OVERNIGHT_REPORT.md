@@ -2,7 +2,7 @@
 
 日期：2026-12-30（夜间自主执行）
 项目：`C:\Users\123\Desktop\自学\agent_sandbox`（WSL：`/mnt/c/Users/123/Desktop/自学/agent_sandbox`）
-执行环境：Windows 10 + WSL2（Ubuntu，gcc 13.3，git 2.43，Go 1.27.5 `linux/amd64` 位于 `~/go-toolchain/go/bin/go`）。WSL 内无 `/dev/kvm`，`SANDBOXD_TEST_VM` / `SANDBOXD_TEST_REAL_AGENT` 未设置，因此所有真机 microVM / 真实 LLM 测试按原有逻辑 SKIP（baseline 相同）。
+执行环境：Windows 10 + WSL2（Ubuntu，gcc 13.3，git 2.43，Go 1.27.5 `linux/amd64` 位于 `~/go-toolchain/go/bin/go`）。WSL 内无 `/dev/kvm`，因此 WSL 上真机 microVM / 真实 LLM 测试按原有逻辑 SKIP（baseline 相同）。**补充（2026-12-30 白天）：已在真机服务器 `172.17.43.193`（`cxr@`，Linux 6.8 + `/dev/kvm`）上完成真实 Cloud Hypervisor + virtiofsd 联调（本地模式与 FS 模式均通过），结果见第 7 节；该服务器上没有可用的真实 FS 服务（见 7.1），FS 模式的真机联调用新增的目录后端契约桩 `cmd/fsstub` 顶替 FS 服务。**
 
 > 说明：本次未修改 `FILESYSTEM_REQUIREMENTS.md`；未改动 `internal/agent/client.go` 与 `cmd/wsctl/main.go`；未 push、未开 PR、未改 git 全局配置；只修改了本项目目录内的文件（旁边目录未读写）。
 
@@ -19,7 +19,8 @@
 | M3-2 | pool 并发测试（多 goroutine `AcquireHot`/`EnsureHot` 同一 `(spec, workspaceID)` + `EvictWorkspace` + 并发删除）；`hotGen` 代数失效在途 spawn；LRU 驱逐也递增代数；`-race` 通过 | 完成 | `55371f9`（"M3: harden hot-view concurrency, eviction generation, client compatibility tests, smoke fixes"） |
 | M3-3 | 本地 runtime + 真实 HTTP handler 端到端（`TestDeterministicAgentLocal` 通过；本地/FS 模式 sandboxd 冒烟） | 完成 | `55371f9` |
 | M3-4 | `internal/agent/client.go` 公开方法 + `cmd/wsctl` 子命令 FS 模式兼容性核对与测试（`httpapi/fs_test.go` 增补，见第 4 节）；修复：`main.go` 只调用一次 `a.Store.List()`；本地 `Delete` 恢复为先解锁再 `os.RemoveAll` | 完成 | `55371f9` |
-| M3-5 | `gofmt -w internal cmd`、`go vet ./...` 干净、临时文件清理、最终 commit | 完成 | `55371f9`、`66027f0`（真机测试可选 FS 环境变量）、本报告所在 commit（final） |
+| M3-5 | `gofmt -w internal cmd`、`go vet ./...` 干净、临时文件清理、最终 commit | 完成 | `55371f9`、`66027f0`（真机测试可选 FS 环境变量）、`b0f8e32`（首版报告） |
+| 真机验证 | 在 `172.17.43.193`（KVM）上跑通本地模式与 FS 模式的真实 microVM 测试 + sandboxd/wsctl 端到端；新增 `cmd/fsstub`（目录后端 FS v0 契约桩，供真机 FS 模式联调）；修复真机 FS 模式下真实 VM 测试固定 workspace 名冲突（改为按测试名/时间戳唯一） | 完成 | `c3758d9`（"Add dir-backed FS v0 stub (fsstub) and unique per-test workspace ids for FS-mode real-VM runs"）、本报告更新所在 commit（final） |
 
 M1/M2 与 M3 的详细改动文件（相对 baseline `de350c5`）：
 
@@ -65,7 +66,7 @@ cd /mnt/c/Users/123/Desktop/自学/agent_sandbox
 | `go vet ./...` | PASS（无输出） |
 | `go test ./...` | PASS：`internal/agent`、`internal/compute`、`internal/httpapi`、`internal/pool`、`internal/runtime`、`internal/workspace` 全部 ok；真机用例 SKIP（原因同 2.3） |
 
-### 2.2 最终状态（commit `66027f0`）
+### 2.2 最终状态（commit `c3758d9`，WSL 本地）
 
 | 命令 | 结果 |
 |---|---|
@@ -73,31 +74,34 @@ cd /mnt/c/Users/123/Desktop/自学/agent_sandbox
 | `go build ./...` | PASS（exit 0） |
 | `go vet ./...` | PASS（无输出） |
 | `go test ./...` | PASS，各包见下表 |
-| `go test -race ./internal/pool/... ./internal/fsclient/... ./internal/workspace/... ./internal/httpapi/...` | PASS，各包见下表 |
+| `go test -race ./internal/pool/... ./internal/fsclient/... ./internal/workspace/... ./internal/httpapi/... ./cmd/fsstub/...` | PASS，各包见下表 |
 | `go test -race -count=3 -run "TestConcurrentHotAcquireEnsureAndEvict\|TestEvictWorkspace" ./internal/pool/...` | PASS `ok agent-sandbox/internal/pool 2.146s` |
 
-`go test ./...` 逐包真实输出（2026-12-30，改动全部完成后）：
+`go test ./...` 逐包真实输出（2026-12-30，WSL，加入 `cmd/fsstub` 后）：
 
 | 包 | 结果 | 耗时 |
 |---|---|---|
-| `agent-sandbox/internal/agent` | ok | 0.096s |
-| `agent-sandbox/internal/compute` | ok | 0.173s |
-| `agent-sandbox/internal/fsclient` | ok | 0.415s |
-| `agent-sandbox/internal/httpapi` | ok | 0.391s |
-| `agent-sandbox/internal/pool` | ok | 0.718s |
-| `agent-sandbox/internal/runtime` | ok | 0.104s |
-| `agent-sandbox/internal/workspace` | ok | 2.228s |
+| `agent-sandbox/cmd/fsstub` | ok | 0.023s |
+| `agent-sandbox/internal/agent` | ok | 0.092s |
+| `agent-sandbox/internal/compute` | ok | 0.177s |
+| `agent-sandbox/internal/fsclient` | ok | 0.417s |
+| `agent-sandbox/internal/httpapi` | ok | 0.448s |
+| `agent-sandbox/internal/pool` | ok | 0.722s |
+| `agent-sandbox/internal/runtime` | ok | 0.089s |
+| `agent-sandbox/internal/workspace` | ok | 2.373s |
 | `cmd/bench`、`cmd/compare`、`cmd/sandboxd`、`cmd/wsctl`、`internal/apierr`、`internal/app`、`internal/fsclient/fstest`、`internal/metrics`、`internal/models`、`internal/proptest` | `[no test files]` | — |
 
-`go test -race` 四包真实输出：
+`go test -race` 真实输出（WSL）：
 
 | 包 | 结果 | 耗时 |
 |---|---|---|
-| `agent-sandbox/internal/pool` | ok | 1.732s |
-| `agent-sandbox/internal/fsclient` | ok | 1.436s |
-| `agent-sandbox/internal/workspace` | ok | 3.475s |
-| `agent-sandbox/internal/httpapi` | ok | 1.508s |
-| `agent-sandbox/internal/fsclient/fstest` | `[no test files]` | — |
+| `agent-sandbox/internal/pool` | ok | 1.734s |
+| `agent-sandbox/internal/fsclient` | ok | 1.434s |
+| `agent-sandbox/internal/workspace` | ok | 3.756s |
+| `agent-sandbox/internal/httpapi` | ok | 1.623s |
+| `agent-sandbox/cmd/fsstub` | ok | 1.028s |
+
+> 真机服务器 `172.17.43.193` 上的构建、单元测试与真实 microVM 测试结果见第 7 节。
 
 ### 2.3 显式选择运行（PASS / SKIP 分离）
 
@@ -111,10 +115,10 @@ go test -v ./internal/compute -run "TestRealVM"
 | 测试 | 结果 | 说明 |
 |---|---|---|
 | `TestDeterministicAgentLocal` | PASS（0.06s） | 本地 runtime + 真实 HTTP handler 端到端（`RunDeterministic` 4 次工具调用、观察到并解决冲突、最终 `result.txt`=7） |
-| `TestDeterministicAgentRealVM` | SKIP | `set SANDBOXD_TEST_VM=1 on a KVM host to run real microVM agent test`（WSL 无 `/dev/kvm`，环境变量未设置；baseline 同样 SKIP） |
+| `TestDeterministicAgentRealVM` | SKIP（WSL） | `set SANDBOXD_TEST_VM=1 on a KVM host to run real microVM agent test`（WSL 无 `/dev/kvm`；已在真机服务器以本地模式与 FS 模式执行并通过，见第 7 节） |
 | `TestRealAgentIntegration` | SKIP | `set SANDBOXD_TEST_REAL_AGENT=1 to run a real LLM agent integration test`（baseline 同样 SKIP） |
 | `TestRealVMOneShotVirtiofs` | SKIP | `set SANDBOXD_TEST_VM=1 on a KVM host to run real microVM tests` |
-| `TestRealVMMultiWriterAndConcurrentComputes` | SKIP | 同上（WSL 无 KVM；需真机执行，见第 5 节） |
+| `TestRealVMMultiWriterAndConcurrentComputes` | SKIP（WSL） | 同上；已在真机服务器以本地模式与 FS 模式执行并通过，见第 7 节 |
 | `TestRealVMWarmPoolHitAndReplenish` | SKIP | 同上 |
 | `TestRealVMHotPoolAttach` | SKIP | 同上 |
 | `TestRealVMBurstOverPoolFallsBackToCold` | SKIP | 同上 |
@@ -154,7 +158,7 @@ curl -s --max-time 3 http://127.0.0.1:18788/workspaces
 | FS 模式是否创建本地数据目录 | `test -e /tmp/sbx-smoke/data2` → `no`（FS 模式不创建/不扫描本地 data 目录） |
 | FS 模式日志 | 启动时 1 条 `workspace: fs list workspaces failed: filesystem service unavailable: Get "http://127.0.0.1:1/v1/workspaces": dial tcp 127.0.0.1:1: connect: connection refused`；随后 `GET /workspaces` 请求再触发 1 条同类告警（预期行为，`List()` 失败返回空列表） |
 
-> 未执行、也不声称已通过的项目：任何需要 `/dev/kvm`、Cloud Hypervisor、virtiofsd、真实 FS 服务（FUSE `/run/agentfs`）的真机联调；真实 LLM Agent 集成测试。
+> 以下为 WSL（无 KVM）上未执行、也不声称已通过的项目：真实 LLM Agent 集成测试（`SANDBOXD_TEST_REAL_AGENT=1`）；真实 FS 服务（非 `fsstub` 桩）的 FUSE `/run/agentfs` 联调。真实 Cloud Hypervisor + virtiofsd 的本地模式与 FS 模式（对 `fsstub`）已在 `172.17.43.193` 真机执行，见第 7 节。
 
 ---
 
@@ -218,10 +222,10 @@ FS 模式下各 Store 方法的实际走向（均通过 FS HTTP API v0 端点 0�
 | `PutState` | `PUT /workspaces/{id}/state` + `If-Match`/`If-None-Match` | 已兼容 | `TestFSHTTPAgentClientFlow` ①（create-only 首次成功、二次冲突 `agent.IsConflict` 且 `APIError.CurrentETag == st.ETag`） |
 | `PatchState` | `PATCH /workspaces/{id}/state` + `If-Match` | 已兼容 | `TestFSHTTPAgentClientFlow` ②（合并后 ETag 变化；过期 `If-Match` → 409，`CurrentETag == st2.ETag`） |
 | `ListComputes` | `GET /computes` | 已兼容 | `TestFSHTTPAgentClientFlow`、`TestFSHTTPDeleteWorkspaceInUse`（local runtime） |
-| `Exec` | `POST /exec` | 待真机验证 | FS 模式本地 `Runtime` 可执行（`TestFSHTTPDeleteWorkspaceInUse` 用 `keep:true` 走 `/exec` 挂上 compute）；真实 microVM + virtiofsd 共享 `/run/agentfs/<id>` 需按第 5 节真机确认 |
-| `Attach` | `POST /computes` | 待真机验证 | 同上；热视图缓存以 `(spec, workspaceID)` 为键，`EvictHotWorkspace` 在删除 Workspace 前驱逐 |
-| `ExecOn` | `POST /computes/{id}/exec` | 待真机验证 | 同上 |
-| `Detach` | `POST /computes/{id}/detach` | 待真机验证 | `TestFSHTTPDeleteWorkspaceInUse` 中 detach 后 `DELETE /workspaces/w1` 成功（local runtime） |
+| `Exec` | `POST /exec` | 已兼容（真机验证通过） | `TestFSHTTPDeleteWorkspaceInUse`（local runtime）+ 真机 FS 模式 `TestRealVMOneShotVirtiofs`/`TestDeterministicAgentRealVM`/`wsctl exec`（第 7 节） |
+| `Attach` | `POST /computes` | 已兼容（真机验证通过） | 真机 FS 模式 `TestRealVMMultiWriterAndConcurrentComputes`/`wsctl attach`；热视图缓存以 `(spec, workspaceID)` 为键，`EvictHotWorkspace` 在删除 Workspace 前驱逐 |
+| `ExecOn` | `POST /computes/{id}/exec` | 已兼容（真机验证通过） | 真机 FS 模式 `TestRealVMMultiWriterAndConcurrentComputes`/`wsctl exec-on`（第 7 节） |
+| `Detach` | `POST /computes/{id}/detach` | 已兼容（真机验证通过） | `TestFSHTTPDeleteWorkspaceInUse`（local runtime）+ 真机 FS 模式 `wsctl detach` 后 `DELETE /workspaces/{id}` 返回 200（第 7 节） |
 
 ### 4.2 `cmd/wsctl` 子命令
 
@@ -236,10 +240,10 @@ FS 模式下各 Store 方法的实际走向（均通过 FS HTTP API v0 端点 0�
 | `tree <ws> [path]` | `Tree` | 已兼容 | 同上 |
 | `rm <ws> <path> [--recursive]` | `DeleteFile` | 已兼容 | 同上；`.agent/state.json` 返回 403 `readonly_prefix` |
 | `mv <ws> <from> <to> [--overwrite]` | `MoveFile` | 已兼容 | 同上 |
-| `exec <ws> [--spec] <cmd...>` | `Exec` | 待真机验证 | local runtime 下可工作；真实 VM 挂载待第 5 节确认 |
-| `attach <ws> [--spec]` | `Attach` | 待真机验证 | 同上 |
-| `exec-on <compute-id> <cmd...>` | `ExecOn` | 待真机验证 | 同上 |
-| `detach <compute-id>` | `Detach` | 待真机验证 | 同上 |
+| `exec <ws> [--spec] <cmd...>` | `Exec` | 已兼容（真机验证通过） | 真机 FS 模式 `wsctl exec demo2 ...` 成功（第 7 节） |
+| `attach <ws> [--spec]` | `Attach` | 已兼容（真机验证通过） | 真机 FS 模式 `wsctl attach demo2 --spec cpu.small` 成功（第 7 节） |
+| `exec-on <compute-id> <cmd...>` | `ExecOn` | 已兼容（真机验证通过） | 真机 FS 模式 `wsctl exec-on` 成功（第 7 节） |
+| `detach <compute-id>` | `Detach` | 已兼容（真机验证通过） | 真机 FS 模式 `wsctl detach` 后 `DELETE /workspaces/demo2` 返回 200（第 7 节） |
 
 ---
 
@@ -266,6 +270,14 @@ FS 服务不在本仓库内，由 FS 侧按其自身方式启动；需要满足�
 sudo mkdir -p /run/agentfs
 # <fs-binary> --listen 127.0.0.1:8790 --mount-root /run/agentfs --fuse-root /run/agentfs
 ```
+
+> 真实 FS 未就绪时可用本仓库的目录后端契约桩 `cmd/fsstub` 顶替（非生产 FS，仅用于联调；`/run/agentfs` 需要 root 创建，普通用户可用 `-root /tmp/agentfs` 并给 sandboxd 传 `--mount-root /tmp/agentfs`）：
+>
+> ```bash
+> go build -o bin/fsstub ./cmd/fsstub
+> mkdir -p /tmp/agentfs
+> ./bin/fsstub -listen 127.0.0.1:8790 -root /tmp/agentfs &   # 日志: fsstub listening on http://127.0.0.1:8790 (root /tmp/agentfs, ...)
+> ```
 
 启动后做契约自检（复制即用）：
 
@@ -340,9 +352,10 @@ printf '#!/bin/sh\necho $(( $1 - $2 ))\n' > /tmp/calc.sh
 ./bin/wsctl tree demo
 
 # 3) 状态 CAS / merge-patch
-./bin/wsctl state set demo --if-none-match '*' '{"phase":"planning","step":0}'
+echo '{"phase":"planning","step":0}' | ./bin/wsctl state set demo --if-none-match '*' -
 ./bin/wsctl state get demo --envelope
-./bin/wsctl state patch demo --if-match "$(./bin/wsctl state get demo --envelope | sed -n 's/.*"etag":"\([^"]*\)".*/\1/p')" '{"step":1}'
+ETAG=$(./bin/wsctl state get demo --envelope | grep '"etag"' | sed 's/.*"etag": "\([^"]*\)".*/\1/')
+./bin/wsctl state patch demo --if-match "$ETAG" '{"step":1}'
 
 # 4) 真实 microVM 挂载面（attach → exec → detach；virtiofsd 共享 /run/agentfs/demo）
 ./bin/wsctl exec demo --spec cpu.small 'cat plan.md && echo from-vm > vm.txt && cat vm.txt'
@@ -350,7 +363,7 @@ printf '#!/bin/sh\necho $(( $1 - $2 ))\n' > /tmp/calc.sh
 ./bin/wsctl exec demo 'sh calc.sh 9 2'   # 期望: 7
 
 # 5) 删除保护：keep 住的 compute 存在时删除 Workspace 应返回 409 workspace_in_use
-CID=$(./bin/wsctl attach demo --spec cpu.small | sed -n 's/.*"compute_id":"\([^"]*\)".*/\1/p')
+CID=$(./bin/wsctl attach demo --spec cpu.small | grep '"compute_id"' | sed 's/.*"compute_id": "\([^"]*\)".*/\1/')
 curl -s --max-time 5 -o /dev/null -w '%{http_code}\n' -X DELETE "$SANDBOXD_URL/workspaces/demo"   # 期望: 409
 ./bin/wsctl detach "$CID"
 curl -s --max-time 5 -X DELETE "$SANDBOXD_URL/workspaces/demo"   # 期望: 200 {"deleted":"demo"}
@@ -363,12 +376,7 @@ curl -s --max-time 5 -X DELETE "$SANDBOXD_URL/workspaces/demo"   # 期望: 200 {
 - 不设 `SANDBOXD_TEST_FS_URL`：沿用原行为，进程内 `workspace.NewStore(t.TempDir())` 本地目录模式；
 - 设置 `SANDBOXD_TEST_FS_URL`（及可选 `SANDBOXD_TEST_MOUNT_ROOT`）：测试内的 manager / app 改用 `workspace.NewFSStore` 并把 `mountSource` 指向 `<mountRoot>/<id>`，直接打真实 FS。
 
-先确保 FS 已启动（5.2），且测试用到的 Workspace 名在 FS 中不存在（重复创建会得到 `workspace_exists`，必要时先删除）：
-
-```bash
-curl -s --max-time 3 -X DELETE http://127.0.0.1:8790/v1/workspaces/w1 || true
-curl -s --max-time 3 -X DELETE http://127.0.0.1:8790/v1/workspaces/agent-det-vm || true
-```
+测试用到的 Workspace 名已改为按测试名/时间戳唯一（`w1-<testname>`、`agent-det-vm-<unixnano>`），因此 FS 模式下重复运行不会与旧 Workspace 冲突，无需预先清理；如需清理可执行 `curl -s -X DELETE http://127.0.0.1:8790/v1/workspaces/<id>`。
 
 本地目录模式（验证 VM + virtiofs 挂载路径本身）：
 
@@ -426,4 +434,132 @@ go test ./internal/agent -run TestDeterministicAgentLocal -v
 10. **`EvictWorkspace` 只驱逐热视图缓存**，不影响已 attach 的 compute；有 attached compute 时删除 Workspace 由 `409 workspace_in_use` 拦截（需先 detach）。
 11. **`fsclient/fstest` 为测试专用内存 FS**（非生产代码），实现契约 0–12：workspace 生命周期、sha256 ETag、`If-Match`/`If-None-Match`、`state_conflict` + 顶层 `current_etag`、`readonly_prefixes` 403、RFC 7396 merge-patch、COW 克隆、mode 保留、精确错误码。
 12. **真机测试环境变量**：`SANDBOXD_TEST_FS_URL`、`SANDBOXD_TEST_MOUNT_ROOT` 仅被 `internal/compute/real_vm_test.go` 与 `internal/agent/scripted_test.go` 读取（默认空 → 原行为，仍受 `SANDBOXD_TEST_VM=1` 控制）；`sandboxd` 二进制本身只读 `-fs-url`/`FS_BASE_URL`、`-mount-root`/`SANDBOXD_MOUNT_ROOT`。
-13. **待真机验证项**：真实 Cloud Hypervisor + virtiofsd 下 FS 模式挂载（`--shared-dir=/run/agentfs/<id>`、`--cache=never`、`vm.add-fs` 热插拔、guest `mount -t virtiofs workspace /workspace`）、`wsctl exec/attach/exec-on/detach` 真机链路、真实 FS 对 `GET /state`（不存在时）与 `409` 响应体的实际格式。这些在本 WSL 环境（无 `/dev/kvm`、无 FS 服务）无法执行，未声称通过。
+13. **`cmd/fsstub` 为真机联调用的目录后端契约桩**（非生产 FS）：把每个 Workspace 存成 `-root` 下真实目录 `<root>/<id>`，元数据（generation/created_at/readonly）仅内存保存、重启丢失；实现契约 0–12（`/healthz`、workspaces CRUD、clone、read/file/list/tree/delete/move、state GET/PUT/PATCH，含 sha256 ETag、CAS、`state_conflict`+顶层 `current_etag`、`readonly_prefix`、merge-patch、64MB 限制）。用途是让 `sandboxd -fs-url` + virtiofsd `--shared-dir=<root>/<id>` 的真实 VM 链路在真实 FS 就绪前可端到端验证。`cmd/fsstub/main_test.go` 覆盖其基本契约。
+14. **真机验证状态（2026-12-30 已在 `172.17.43.193` 完成）**：真实 Cloud Hypervisor + virtiofsd 下本地模式与 FS 模式（对 `cmd/fsstub`）的真实 microVM 测试及 sandboxd/wsctl 端到端均已通过，详见第 7 节。仍待与**真实 FS 服务**（非 `fsstub` 桩）对齐的点：FS 的 FUSE 挂载根 `/run/agentfs`（需 root/系统服务创建）、真实 FS 对 `GET /state`（不存在时）与 `409` 响应体的实际格式（若不同只需改 `fsclient` 适配层）、以及真实 LLM Agent 集成测试（`SANDBOXD_TEST_REAL_AGENT=1`，需要可用 Agent CLI，未执行）。
+
+---
+
+## 7. 真机验证结果（2026-12-30，`cxr@172.17.43.193`）
+
+### 7.1 环境与 FS 现状
+
+| 项 | 实际情况 |
+|---|---|
+| 主机 | `server-desktop`，Linux 6.8.0-136-generic x86_64，192 核 / 251GB 内存 |
+| 用户/权限 | `uid=1004(cxr)`，属于 `kvm`、`docker` 组；`/dev/kvm` 存在（`crw-rw----+ root kvm`）；`sudo -n` 需要密码（无免密 sudo） |
+| 仓库 | `~/agent-sandbox`：`bin/cloud-hypervisor`、`bin/sandboxd-go`、`bin/wsctl`、`bin/bench-go`、`bin/compare`、`vendor/go/bin/go`（1.27.5）、`vendor/virtiofsd/usr/libexec/virtiofsd`、`vendor/kernel/...`、`images/initramfs.cpio.gz`、`images/rootfs.ext4` |
+| 代码同步 | 用 tar over ssh 将本地 `go.mod`、`cmd/`、`internal/`、`README.md`、`INVARIANTS.md`、`FILESYSTEM_REQUIREMENTS.md`、`OVERNIGHT_REPORT.md` 覆盖到 `~/agent-sandbox`（未触碰 `bin/`、`images/`、`vendor/`、`workspaces/`、`run/`） |
+| 真实 FS 服务 | **服务器上没有**：8790 无监听；`/run/agentfs` 不存在且 `cxr` 无权限创建（`mkdir: 权限不够`）；本地旁边目录 `agent_fs/agentfs` 仅到 M0（commit `55e0e86` "SQLite storage layer..."，只有 `pkg/storage`，无 HTTP/FUSE 服务） |
+| FS 模式替身 | 新增 `cmd/fsstub`（见 6.13），在服务器上以 `bin/fsstub -listen 127.0.0.1:8790 -root /tmp/agentfs` 启动；真机测试用 `SANDBOXD_TEST_FS_URL=http://127.0.0.1:8790`、`SANDBOXD_TEST_MOUNT_ROOT=/tmp/agentfs`（`/run/agentfs` 需 root，故改用 `/tmp/agentfs`） |
+
+服务器上执行的构建与本地单元测试（`export PATH=$HOME/agent-sandbox/vendor/go/bin:$PATH`）：
+
+| 命令 | 结果 |
+|---|---|
+| `go build ./...` | PASS |
+| `go vet ./...` | 干净 |
+| `go build -o bin/sandboxd-go ./cmd/sandboxd && go build -o bin/wsctl ./cmd/wsctl && go build -o bin/fsstub ./cmd/fsstub` | PASS |
+| `go test ./...`（未设 `SANDBOXD_TEST_VM`） | 全部 ok：agent 0.056s / compute 0.173s / fsclient 0.426s / httpapi 0.074s / pool 0.726s / runtime 0.050s / workspace 0.669s（此次运行在新增 `cmd/fsstub` 测试之前；`cmd/fsstub` 单测在本地 WSL 通过，见 2.2） |
+
+### 7.2 真实 microVM 测试 — 本地目录模式（真机，KVM）
+
+命令：
+
+```bash
+cd ~/agent-sandbox
+export PATH=$HOME/agent-sandbox/vendor/go/bin:$PATH
+export SANDBOXD_TEST_VM=1 SANDBOXD_ROOT=$HOME/agent-sandbox
+go test ./internal/compute -run TestRealVM -v -count=1
+go test ./internal/agent -run TestDeterministicAgentRealVM -v -count=1
+```
+
+| 测试 | 结果 | 耗时 |
+|---|---|---|
+| `TestRealVMOneShotVirtiofs` | PASS | 0.91s |
+| `TestRealVMMultiWriterAndConcurrentComputes` | PASS | 1.98s |
+| `TestRealVMWarmPoolHitAndReplenish` | PASS | 2.39s |
+| `TestRealVMHotPoolAttach` | PASS | 1.78s |
+| `TestRealVMBurstOverPoolFallsBackToCold` | PASS | 1.94s |
+| `TestRealVMGPURejectedAndTimeout` | PASS | 1.11s |
+| `TestDeterministicAgentRealVM`（`agent.RunDeterministic`，真实 VM） | PASS | 3.83s |
+
+（以上为把真实 VM 测试 workspace 名改为按测试名唯一后的最终一轮；改名前同一套用例也已全绿：compute 10.484s、agent 3.787s。）
+
+### 7.3 真实 microVM 测试 — FS 模式（`sandboxd`/`Store` 走 FS HTTP API，virtiofsd 共享 `/tmp/agentfs/<id>`）
+
+命令：
+
+```bash
+cd ~/agent-sandbox
+export PATH=$HOME/agent-sandbox/vendor/go/bin:$PATH
+export SANDBOXD_TEST_VM=1 SANDBOXD_ROOT=$HOME/agent-sandbox
+export SANDBOXD_TEST_FS_URL=http://127.0.0.1:8790 SANDBOXD_TEST_MOUNT_ROOT=/tmp/agentfs
+go test ./internal/compute -run TestRealVM -v -count=1
+go test ./internal/agent -run TestDeterministicAgentRealVM -v -count=1
+```
+
+| 测试 | 结果 | 耗时 |
+|---|---|---|
+| `TestRealVMOneShotVirtiofs` | PASS | 0.94s |
+| `TestRealVMMultiWriterAndConcurrentComputes` | PASS | 1.92s |
+| `TestRealVMWarmPoolHitAndReplenish` | PASS | 2.72s |
+| `TestRealVMHotPoolAttach` | PASS | 1.72s |
+| `TestRealVMBurstOverPoolFallsBackToCold` | PASS | 1.93s |
+| `TestRealVMGPURejectedAndTimeout` | PASS | 1.11s |
+| `TestDeterministicAgentRealVM`（`agent.RunDeterministic`，真实 VM + FS 模式） | PASS | 4.65s |
+
+FS 后端落盘证据（`fsstub` 的 root 为 `/tmp/agentfs`，即 virtiofsd `--shared-dir` 指向的目录）：
+
+| 检查 | 真实输出 |
+|---|---|
+| `find /tmp/agentfs/agent-det-vm -type f` | `.agent/state.json`、`calc.sh`、`plan.md`、`result.txt`、`work/log.txt` |
+| `cat /tmp/agentfs/agent-det-vm/.agent/state.json` | `{"agent":"deterministic","answer":7,"external":"writer-note","goal":"fix calc.sh and write result.txt","notes":["read plan","ran tool 1","resolved conflict"],"phase":"done","result":"result.txt","step":3}` |
+| `cat /tmp/agentfs/agent-det-vm/result.txt` | `7` |
+| `find /tmp/agentfs/w1 -type f` | `external.txt`、`vm.txt`；内容分别为 `external edit`、`from-vm` |
+
+### 7.4 `sandboxd` + `wsctl` 端到端（真机，FS 模式 + 真实 Cloud Hypervisor + 预热池）
+
+启动命令（服务器实际执行）：
+
+```bash
+cd ~/agent-sandbox
+./bin/sandboxd-go --runtime cloud-hypervisor --host 127.0.0.1 --port 8787 \
+  --root "$PWD" --warm-pool cpu.small=2,cpu.large=1 \
+  --fs-url http://127.0.0.1:8790 --mount-root /tmp/agentfs
+```
+
+启动日志：`runtime: cloud-hypervisor`、`fs url: http://127.0.0.1:8790`、`mount: /tmp/agentfs`、`workspaces: [agent-det-vm-... w1 w1-testrealvm... ]`（来自 FS 的既有 Workspace 列表）、`warm pool: cpu.small=2,cpu.large=1 (filling in background)`；`GET /health` 返回 `pool.cpu.small.idle=2, cpu.large.idle=1`。
+
+| 步骤 | 命令 | 真实结果 |
+|---|---|---|
+| 创建 Workspace | `curl -X POST $SANDBOXD_URL/workspaces -d '{"id":"demo2"}'` | `{"id":"demo2","created_at":1798592445.8...}` |
+| 写文件 | `wsctl write demo2 plan.md /tmp/plan.md` | `{"bytes":35,"path":"plan.md","workspace":"demo2"}` |
+| 读/列/树 | `wsctl read/list/tree demo2 ...` | 内容/条目正确（含 `calc.sh`、`plan.md`） |
+| state create-only | `echo '{"phase":"planning","step":0}' \| wsctl state set demo2 --if-none-match '*' -` | 成功，`exists=true`，`etag=7b37744a...` |
+| 再次 create-only | 同上再执行 | `wsctl: agent state already exists (status=409 code=state_conflict)`，exit=1 |
+| state merge-patch | `wsctl state patch demo2 --if-match "$ETAG1" '{"step":1,"notes":["a"]}'` | 成功，合并结果含 `notes`/`phase`/`step`，`etag=53e5ddad...`（已变化） |
+| 过期 ETag patch | `wsctl state patch demo2 --if-match "$ETAG1" '{"step":9}'` | `wsctl: agent state changed since it was read (status=409 code=state_conflict)`，exit=1 |
+| 原始过期 PUT state | `curl -X PUT .../workspaces/demo2/state -H "If-Match: $ETAG1" -d '{"step":9}'` | `{"code":"state_conflict","current_etag":"53e5ddad...","error":"agent state changed since it was read"} HTTP 409`（`current_etag` 在顶层且与当前 ETag 一致） |
+| 只读前缀 | `wsctl rm demo2 .agent/state.json` | `wsctl: path is under a read-only prefix: .agent/state.json (status=403 code=readonly_prefix)`，exit=1 |
+| 真实 VM exec | `wsctl exec demo2 --spec cpu.small 'cat plan.md && echo from-vm > vm.txt && cat vm.txt'` | 输出 `# Plan / 1. fix calc / 2. write result / from-vm`（guest 内通过 virtiofs 读 FS 共享目录并写入） |
+| API 读回 | `wsctl read demo2 vm.txt` | `from-vm` |
+| 真实 VM 执行脚本 | `wsctl exec demo2 'sh calc.sh 9 2'` | `7` |
+| attach（预热池命中） | `wsctl attach demo2 --spec cpu.small` | `{"compute_id":"warm_544d666a"}` |
+| 挂载中删除 | `curl -X DELETE $SANDBOXD_URL/workspaces/demo2` | `{"code":"workspace_in_use","error":"workspace demo still has attached computes; detach them first"} HTTP 409` |
+| detach | `wsctl detach warm_544d666a` | `{"compute_id":"warm_544d666a","state":"detached"}` |
+| 删除 | `curl -X DELETE $SANDBOXD_URL/workspaces/demo2` | `{"deleted":"demo2"} HTTP 200` |
+| FS 目录清理 | `ls -d /tmp/agentfs/demo2` | `No such file or directory`（FS 侧目录随 Workspace 删除） |
+| 预热池状态 | `GET /pool`（attach 后与删除后） | `cpu.large idle=1/target=1`、`cpu.small idle=2/target=2`，无泄漏 |
+
+### 7.5 真机验证中发现并处理的问题
+
+| 问题 | 处理 |
+|---|---|
+| FS 模式下真实 VM 测试原先共用固定 Workspace 名（`w1`、`agent-det-vm`）；本地模式每次用 `t.TempDir()` 不冲突，但 FS 持久化 Workspace，导致同一轮 `go test -run TestRealVM` 第二个用例起 `store.Create("w1")` 报 `workspace_exists`（首轮 5 个用例失败） | 测试隔离修复（commit `c3758d9`）：`internal/compute/real_vm_test.go` 增加 `realVMWorkspace(t)` 返回 `w1-<testname>`；`internal/agent/scripted_test.go` 的 `TestDeterministicAgentRealVM` 使用 `agent-det-vm-<unixnano>`。断言未改动；修复后本地模式与 FS 模式全绿 |
+| 报告 5.3 初版命令有两处错误：`wsctl state set` 的第二个位置参数是文件/stdin 而非内联 JSON；`wsctl attach` 输出是缩进 JSON，`sed` 提取 `"compute_id":"..."` 匹配不到（导致 `wsctl detach ""` 报 405） | 已在本报告第 5.3 节改为 `echo ... \| wsctl state set ... -` 和 `grep '"compute_id"' \| sed ...`；服务器上按修正后的命令复跑全部通过（7.4） |
+
+真机验证过程中**未发现** `sandboxd` 的 FS 模式集成缺陷（除上述测试隔离与报告命令问题外，代码无需改动）。
+
+### 7.6 真机环境清理
+
+测试结束后已停止服务器上的 `sandboxd-go` 与 `fsstub` 进程，删除 `/tmp/agentfs`、`/tmp/fsstub.log`、`/tmp/sandboxd-fs.log`、`/tmp/plan.md`、`/tmp/calc.sh` 等临时文件；`~/agent-sandbox` 保留同步后的最新源码与 `bin/sandboxd-go`、`bin/wsctl`、`bin/fsstub` 二进制。
