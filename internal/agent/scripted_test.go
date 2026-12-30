@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -131,7 +132,9 @@ func newRealVMAgentServer(t *testing.T) (*Client, *app.App, func()) {
 func TestDeterministicAgentRealVM(t *testing.T) {
 	c, _, cleanup := newRealVMAgentServer(t)
 	defer cleanup()
-	const ws = "agent-det-vm"
+	// Unique per run so repeated FS-mode runs (SANDBOXD_TEST_FS_URL) do not
+	// collide with a workspace left behind by an earlier run.
+	ws := fmt.Sprintf("agent-det-vm-%d", time.Now().UnixNano())
 	seedAgentWorkspace(t, c, ws)
 
 	res, err := RunDeterministic(context.Background(), c, ws)
