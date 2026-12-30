@@ -311,3 +311,71 @@ func TestRealVMGPURejectedAndTimeout(t *testing.T) {
 		t.Fatalf("timeout resp = %+v", timed)
 	}
 }
+
+// TestRealVMFSAgentStateReadonly checks the external-FS readonly_prefixes contract
+// end to end through FUSE + virtiofsd: guest writes to /workspace/.agent fail with
+// EROFS, while writes through the FS /state API are immediately visible in guest.
+func TestRealVMFSAgentStateReadonly(t *testing.T) {
+	if os.Getenv("SANDBOXD_TEST_FS_URL") == "" {
+		t.Skip("set SANDBOXD_TEST_FS_URL to run external-FS readonly state test")
+	}
+	mgr, store, _ := newRealVMManager(t, nil)
+	ws := realVMCreateWorkspace(t, store)
+	ctx := context.Background()
+
+	st, err := store.PutState(ws, map[string]any{"phase": "planning", "marker": "api-put-1"}, workspace.StateWriteOptions{IfNoneMatch: "*"})
+	if err != nil || !st.Exists || st.ETag == "" {
+		t.Fatalf("initial PutState: st=%+v err=%v", st, err)
+	}
+	if _, err := store.Write(ws, ".agent/state.json", []byte(`{"phase":"file-api"}`)); err == nil {
+		t.Fatal("generic file API write to readonly .agent unexpectedly succeeded")
+	} else {
+		var ae *apierr.Error
+		if !errors.As(err, &ae) || ae.Status != 403 || ae.Code != "readonly_prefix" {
+			t.Fatalf("generic file API state write err = %v, want 403 readonly_prefix", err)
+		}
+	}
+
+	h, _, err := mgr.Attach(ctx, ws, "cpu.small")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if _, err := mgr.Detach(h.ID, nil); err != nil {
+			t.Errorf("detach: %v", err)
+		}
+	}()
+
+	run := func(cmd string) (exit int, stdout, stderr string) {
+		t.Helper()
+		r, _, err := mgr.ExecOn(ctx, h.ID, cmd, nil, "", nil, nil, nil)
+		if err != nil {
+			t.Fatalf("exec %q: %v", cmd, err)
+		}
+		return r.ExitCode, r.Stdout, r.Stderr
+	}
+
+	exit, stdout, stderr := run(`cat /workspace/.agent/state.json`)
+	if exit != 0 || !strings.Contains(stdout, `"marker":"api-put-1"`) {
+		t.Fatalf("guest read initial state: exit=%d stdout=%q stderr=%q", exit, stdout, stderr)
+	}
+
+	exit, _, stderr = run(`echo '{"phase":"guest-overwrite"}' > /workspace/.agent/state.json`)
+	if exit == 0 || !strings.Contains(stderr, "Read-only file system") {
+		t.Fatalf("guest write to .agent/state.json should fail with EROFS: exit=%d stderr=%q", exit, stderr)
+	}
+
+	got, err := store.GetState(ws)
+	if err != nil || got.State["marker"] != "api-put-1" {
+		t.Fatalf("state changed after failed guest write: %+v err=%v", got, err)
+	}
+
+	patched, err := store.PatchState(ws, map[string]any{"phase": "done", "marker": "api-patch-2"}, workspace.StateWriteOptions{IfMatch: got.ETag})
+	if err != nil || patched.ETag == "" || patched.ETag == got.ETag {
+		t.Fatalf("API PatchState: st=%+v err=%v", patched, err)
+	}
+	exit, stdout, stderr = run(`cat /workspace/.agent/state.json`)
+	if exit != 0 || !strings.Contains(stdout, `"marker":"api-patch-2"`) || !strings.Contains(stdout, `"phase":"done"`) {
+		t.Fatalf("guest read patched state: exit=%d stdout=%q stderr=%q", exit, stdout, stderr)
+	}
+}
