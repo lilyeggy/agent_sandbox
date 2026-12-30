@@ -130,11 +130,14 @@ func newRealVMAgentServer(t *testing.T) (*Client, *app.App, func()) {
 }
 
 func TestDeterministicAgentRealVM(t *testing.T) {
-	c, _, cleanup := newRealVMAgentServer(t)
-	defer cleanup()
-	// Unique per run so repeated FS-mode runs (SANDBOXD_TEST_FS_URL) do not
-	// collide with a workspace left behind by an earlier run.
+	c, a, cleanup := newRealVMAgentServer(t)
 	ws := fmt.Sprintf("agent-det-vm-%d", time.Now().UnixNano())
+	defer func() {
+		if err := a.Store.Delete(ws); err != nil {
+			t.Logf("cleanup delete workspace %s: %v", ws, err)
+		}
+		cleanup()
+	}()
 	seedAgentWorkspace(t, c, ws)
 
 	res, err := RunDeterministic(context.Background(), c, ws)

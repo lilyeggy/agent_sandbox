@@ -3,6 +3,7 @@ package compute
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,7 +24,21 @@ func realVMEnabled() bool { return os.Getenv("SANDBOXD_TEST_VM") == "1" }
 // workspaces across tests, so reusing a fixed id would hit workspace_exists.
 func realVMWorkspace(t *testing.T) string {
 	t.Helper()
-	return "w1-" + strings.ToLower(t.Name())
+	return fmt.Sprintf("w1-%d", time.Now().UnixNano())
+}
+
+func realVMCreateWorkspace(t *testing.T, store *workspace.Store) string {
+	t.Helper()
+	ws := realVMWorkspace(t)
+	if _, err := store.Create(ws); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := store.Delete(ws); err != nil {
+			t.Logf("cleanup delete workspace %s: %v", ws, err)
+		}
+	})
+	return ws
 }
 
 func newRealVMManager(t *testing.T, warm map[string]int) (*Manager, *workspace.Store, string) {
@@ -89,10 +104,7 @@ func newRealVMManager(t *testing.T, warm map[string]int) (*Manager, *workspace.S
 
 func TestRealVMOneShotVirtiofs(t *testing.T) {
 	mgr, store, _ := newRealVMManager(t, nil)
-	ws := realVMWorkspace(t)
-	if _, err := store.Create(ws); err != nil {
-		t.Fatal(err)
-	}
+	ws := realVMCreateWorkspace(t, store)
 	if _, err := store.Write(ws, "plan.md", []byte("# Plan\n1. preprocess assets\n2. render frame 42\n")); err != nil {
 		t.Fatal(err)
 	}
@@ -119,10 +131,7 @@ func TestRealVMOneShotVirtiofs(t *testing.T) {
 
 func TestRealVMMultiWriterAndConcurrentComputes(t *testing.T) {
 	mgr, store, _ := newRealVMManager(t, nil)
-	ws := realVMWorkspace(t)
-	if _, err := store.Create(ws); err != nil {
-		t.Fatal(err)
-	}
+	ws := realVMCreateWorkspace(t, store)
 	a, _, err := mgr.Attach(context.Background(), ws, "cpu.small")
 	if err != nil {
 		t.Fatal(err)
@@ -168,10 +177,7 @@ func TestRealVMMultiWriterAndConcurrentComputes(t *testing.T) {
 
 func TestRealVMWarmPoolHitAndReplenish(t *testing.T) {
 	mgr, store, _ := newRealVMManager(t, map[string]int{"cpu.small": 2})
-	ws := realVMWorkspace(t)
-	if _, err := store.Create(ws); err != nil {
-		t.Fatal(err)
-	}
+	ws := realVMCreateWorkspace(t, store)
 	if _, err := store.Write(ws, "plan.md", []byte("# Plan\n1. preprocess assets\n")); err != nil {
 		t.Fatal(err)
 	}
@@ -216,10 +222,7 @@ func TestRealVMWarmPoolHitAndReplenish(t *testing.T) {
 
 func TestRealVMHotPoolAttach(t *testing.T) {
 	mgr, store, _ := newRealVMManager(t, map[string]int{"cpu.small": 3})
-	ws := realVMWorkspace(t)
-	if _, err := store.Create(ws); err != nil {
-		t.Fatal(err)
-	}
+	ws := realVMCreateWorkspace(t, store)
 	if _, err := store.Write(ws, "plan.md", []byte("# Plan\n1. preprocess assets\n")); err != nil {
 		t.Fatal(err)
 	}
@@ -259,10 +262,7 @@ func TestRealVMHotPoolAttach(t *testing.T) {
 
 func TestRealVMBurstOverPoolFallsBackToCold(t *testing.T) {
 	mgr, store, _ := newRealVMManager(t, map[string]int{"cpu.small": 2})
-	ws := realVMWorkspace(t)
-	if _, err := store.Create(ws); err != nil {
-		t.Fatal(err)
-	}
+	ws := realVMCreateWorkspace(t, store)
 	if !mgr.WarmUp(30 * time.Second) {
 		t.Fatal("warm up timed out")
 	}
@@ -296,10 +296,7 @@ func TestRealVMBurstOverPoolFallsBackToCold(t *testing.T) {
 
 func TestRealVMGPURejectedAndTimeout(t *testing.T) {
 	mgr, store, _ := newRealVMManager(t, nil)
-	ws := realVMWorkspace(t)
-	if _, err := store.Create(ws); err != nil {
-		t.Fatal(err)
-	}
+	ws := realVMCreateWorkspace(t, store)
 	_, err := mgr.ExecRequest(context.Background(), ws, "echo hi", nil, "gpu.render", false, "", nil, nil, nil, time.Time{})
 	var ae *apierr.Error
 	if !errors.As(err, &ae) || ae.Status != 501 {
