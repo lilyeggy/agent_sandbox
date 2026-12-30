@@ -1,18 +1,31 @@
 # runtime data / workspaces
-data/
+/data/
+/workspaces/
+/run/
 *.log
 *.db
 
-# downloaded toolchains, binaries, images
-.tmp_dl/
-bin/
+# downloaded toolchains, binaries, kernels, images (not Go module vendor)
+/.tmp_dl/
+/bin/
+/vendor/
+/images/
+/rootfs/
 *.exe
 *.ext4
 *.img
 *.qcow2
 *.cpio.gz
 *.tar.gz
-rootfs/
+
+# local secrets / keys
+*.pem
+*.key
+.env
+.env.*
+
+# local-only reports
+/STORAGE_COMPUTE_SEPARATION.html
 
 # editor / OS noise
 .DS_Store

@@ -23,7 +23,7 @@
 
 ## 当前实现（v1）
 
-真实后端在服务器 `172.17.43.193:~/agent-sandbox` 上运行，每台 Compute 对应：
+真实后端在 Linux KVM 服务器 `<kvm-host>:~/agent-sandbox` 上运行，每台 Compute 对应：
 
 - 一个 **Cloud Hypervisor v55.0** microVM（`--memory shared=on`、`--vsock`；空闲时不挂任何 Workspace）
 - attach 时才启动一个 **virtiofsd 1.10.0**，`--shared-dir` 直接指向 Workspace 目录（实时挂载，无镜像复制），再通过 Cloud Hypervisor REST API `PUT /api/v1/vm.add-fs` **热插拔** virtio-fs 设备，最后让 guest 执行 `mount -t virtiofs workspace /workspace`
@@ -190,7 +190,7 @@ images/rootfs.ext4                            现有 guest rootfs（Alpine + /ag
 WSL 里已装 Go 1.27.5 到 `~/go-toolchain/go`（避免导出 `$PATH`，因为 Windows PATH 里的括号会破坏 WSL bash 调用）：
 
 ```bash
-cd /mnt/c/Users/123/Desktop/自学/agent_sandbox
+cd /path/to/agent_sandbox
 GO=$HOME/go-toolchain/go/bin/go
 GOCACHE=/tmp/gocache GOPATH=/tmp/gopath $GO test ./...
 GOCACHE=/tmp/gocache GOPATH=/tmp/gopath $GO run ./cmd/sandboxd --runtime local --port 8787
@@ -201,7 +201,7 @@ GOCACHE=/tmp/gocache GOPATH=/tmp/gopath $GO run ./cmd/sandboxd --runtime local -
 ### 服务器（真实 microVM）
 
 ```bash
-ssh 172.17.43.193
+ssh <user>@<kvm-host>
 cd ~/agent-sandbox
 export PATH=$HOME/agent-sandbox/vendor/go/bin:$PATH
 
@@ -235,7 +235,7 @@ SANDBOXD_TEST_REAL_AGENT=1 SANDBOXD_REAL_AGENT_BIN=claude \
 同步本地代码到服务器：
 
 ```bash
-scp -r go.mod cmd internal README.md INVARIANTS.md 172.17.43.193:~/agent-sandbox/
+scp -r go.mod cmd internal README.md INVARIANTS.md <user>@<kvm-host>:~/agent-sandbox/
 ```
 
 ## HTTP API 速查

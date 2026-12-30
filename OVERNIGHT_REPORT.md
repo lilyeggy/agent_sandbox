@@ -1,8 +1,8 @@
 # OVERNIGHT_REPORT — 沙箱系统接入独立文件系统（FS）
 
 日期：2026-12-30（夜间自主执行）
-项目：`C:\Users\123\Desktop\自学\agent_sandbox`（WSL：`/mnt/c/Users/123/Desktop/自学/agent_sandbox`）
-执行环境：Windows 10 + WSL2（Ubuntu，gcc 13.3，git 2.43，Go 1.27.5 `linux/amd64` 位于 `~/go-toolchain/go/bin/go`）。WSL 内无 `/dev/kvm`，因此 WSL 上真机 microVM / 真实 LLM 测试按原有逻辑 SKIP（baseline 相同）。**补充（2026-12-30 白天）：已在真机服务器 `172.17.43.193`（`cxr@`，Linux 6.8 + `/dev/kvm`）上完成真实 Cloud Hypervisor + virtiofsd 联调（本地模式与 FS 模式均通过），结果见第 7 节；该服务器上没有可用的真实 FS 服务（见 7.1），FS 模式的真机联调用新增的目录后端契约桩 `cmd/fsstub` 顶替 FS 服务。**
+项目：`agent_sandbox`（本地仓库根目录）
+执行环境：Windows 10 + WSL2（Ubuntu，gcc 13.3，git 2.43，Go 1.27.5 `linux/amd64` 位于 `~/go-toolchain/go/bin/go`）。WSL 内无 `/dev/kvm`，因此 WSL 上真机 microVM / 真实 LLM 测试按原有逻辑 SKIP（baseline 相同）。**补充（2026-12-30 白天）：已在真机服务器 `<kvm-host>`（`<user>@`，Linux 6.8 + `/dev/kvm`）上完成真实 Cloud Hypervisor + virtiofsd 联调（本地模式与 FS 模式均通过），结果见第 7 节；该服务器上没有可用的真实 FS 服务（见 7.1），FS 模式的真机联调用新增的目录后端契约桩 `cmd/fsstub` 顶替 FS 服务。**
 
 > 说明：本次未修改 `FILESYSTEM_REQUIREMENTS.md`；未改动 `internal/agent/client.go` 与 `cmd/wsctl/main.go`；未 push、未开 PR、未改 git 全局配置；只修改了本项目目录内的文件（旁边目录未读写）。
 
@@ -20,7 +20,7 @@
 | M3-3 | 本地 runtime + 真实 HTTP handler 端到端（`TestDeterministicAgentLocal` 通过；本地/FS 模式 sandboxd 冒烟） | 完成 | `55371f9` |
 | M3-4 | `internal/agent/client.go` 公开方法 + `cmd/wsctl` 子命令 FS 模式兼容性核对与测试（`httpapi/fs_test.go` 增补，见第 4 节）；修复：`main.go` 只调用一次 `a.Store.List()`；本地 `Delete` 恢复为先解锁再 `os.RemoveAll` | 完成 | `55371f9` |
 | M3-5 | `gofmt -w internal cmd`、`go vet ./...` 干净、临时文件清理、最终 commit | 完成 | `55371f9`、`66027f0`（真机测试可选 FS 环境变量）、`b0f8e32`（首版报告） |
-| 真机验证 | 在 `172.17.43.193`（KVM）上跑通本地模式与 FS 模式的真实 microVM 测试 + sandboxd/wsctl 端到端；新增 `cmd/fsstub`（目录后端 FS v0 契约桩，供真机 FS 模式联调）；修复真机 FS 模式下真实 VM 测试固定 workspace 名冲突（改为按测试名/时间戳唯一） | 完成 | `c3758d9`（"Add dir-backed FS v0 stub (fsstub) and unique per-test workspace ids for FS-mode real-VM runs"）、本报告更新所在 commit（final） |
+| 真机验证 | 在 `<kvm-host>`（KVM）上跑通本地模式与 FS 模式的真实 microVM 测试 + sandboxd/wsctl 端到端；新增 `cmd/fsstub`（目录后端 FS v0 契约桩，供真机 FS 模式联调）；修复真机 FS 模式下真实 VM 测试固定 workspace 名冲突（改为按测试名/时间戳唯一） | 完成 | `c3758d9`（"Add dir-backed FS v0 stub (fsstub) and unique per-test workspace ids for FS-mode real-VM runs"）、本报告更新所在 commit（final） |
 
 M1/M2 与 M3 的详细改动文件（相对 baseline `de350c5`）：
 
@@ -55,7 +55,7 @@ M1/M2 与 M3 的详细改动文件（相对 baseline `de350c5`）：
 
 ```bash
 export PATH=$HOME/go-toolchain/go/bin:$PATH GOCACHE=/tmp/gocache GOPATH=/tmp/gopath
-cd /mnt/c/Users/123/Desktop/自学/agent_sandbox
+cd /path/to/agent_sandbox
 ```
 
 ### 2.1 Baseline（改动前，commit `de350c5` 工作区）
@@ -101,7 +101,7 @@ cd /mnt/c/Users/123/Desktop/自学/agent_sandbox
 | `agent-sandbox/internal/httpapi` | ok | 1.623s |
 | `agent-sandbox/cmd/fsstub` | ok | 1.028s |
 
-> 真机服务器 `172.17.43.193` 上的构建、单元测试与真实 microVM 测试结果见第 7 节。
+> 真机服务器 `<kvm-host>` 上的构建、单元测试与真实 microVM 测试结果见第 7 节。
 
 ### 2.3 显式选择运行（PASS / SKIP 分离）
 
@@ -158,7 +158,7 @@ curl -s --max-time 3 http://127.0.0.1:18788/workspaces
 | FS 模式是否创建本地数据目录 | `test -e /tmp/sbx-smoke/data2` → `no`（FS 模式不创建/不扫描本地 data 目录） |
 | FS 模式日志 | 启动时 1 条 `workspace: fs list workspaces failed: filesystem service unavailable: Get "http://127.0.0.1:1/v1/workspaces": dial tcp 127.0.0.1:1: connect: connection refused`；随后 `GET /workspaces` 请求再触发 1 条同类告警（预期行为，`List()` 失败返回空列表） |
 
-> 以下为 WSL（无 KVM）上未执行、也不声称已通过的项目：真实 LLM Agent 集成测试（`SANDBOXD_TEST_REAL_AGENT=1`）；真实 FS 服务（非 `fsstub` 桩）的 FUSE `/run/agentfs` 联调。真实 Cloud Hypervisor + virtiofsd 的本地模式与 FS 模式（对 `fsstub`）已在 `172.17.43.193` 真机执行，见第 7 节。
+> 以下为 WSL（无 KVM）上未执行、也不声称已通过的项目：真实 LLM Agent 集成测试（`SANDBOXD_TEST_REAL_AGENT=1`）；真实 FS 服务（非 `fsstub` 桩）的 FUSE `/run/agentfs` 联调。真实 Cloud Hypervisor + virtiofsd 的本地模式与 FS 模式（对 `fsstub`）已在 `<kvm-host>` 真机执行，见第 7 节。
 
 ---
 
@@ -249,7 +249,7 @@ FS 模式下各 Store 方法的实际走向（均通过 FS HTTP API v0 端点 0�
 
 ## 5. 明早人工在 Linux + KVM + virtiofsd 机器上的真机联调步骤
 
-前提：真机已按 README 准备好 `bin/cloud-hypervisor`、`vendor/virtiofsd/...`、`vendor/kernel/...`、`images/initramfs.cpio.gz`、`images/rootfs.ext4`，并已把本次代码同步到服务器（例如 `scp -r go.mod cmd internal README.md INVARIANTS.md OVERNIGHT_REPORT.md 172.17.43.193:~/agent-sandbox/`）。以下命令均在服务器 `~/agent-sandbox` 下执行。
+前提：真机已按 README 准备好 `bin/cloud-hypervisor`、`vendor/virtiofsd/...`、`vendor/kernel/...`、`images/initramfs.cpio.gz`、`images/rootfs.ext4`，并已把本次代码同步到服务器（例如 `scp -r go.mod cmd internal README.md INVARIANTS.md OVERNIGHT_REPORT.md <kvm-host>:~/agent-sandbox/`）。以下命令均在服务器 `~/agent-sandbox` 下执行。
 
 ### 5.1 编译
 
@@ -376,7 +376,7 @@ curl -s --max-time 5 -X DELETE "$SANDBOXD_URL/workspaces/demo"   # 期望: 200 {
 - 不设 `SANDBOXD_TEST_FS_URL`：沿用原行为，进程内 `workspace.NewStore(t.TempDir())` 本地目录模式；
 - 设置 `SANDBOXD_TEST_FS_URL`（及可选 `SANDBOXD_TEST_MOUNT_ROOT`）：测试内的 manager / app 改用 `workspace.NewFSStore` 并把 `mountSource` 指向 `<mountRoot>/<id>`，直接打真实 FS。
 
-测试用到的 Workspace 名已改为按测试名/时间戳唯一（`w1-<testname>`、`agent-det-vm-<unixnano>`），因此 FS 模式下重复运行不会与旧 Workspace 冲突，无需预先清理；如需清理可执行 `curl -s -X DELETE http://127.0.0.1:8790/v1/workspaces/<id>`。
+测试用到的 Workspace 名均为每次运行唯一（`w1-<unixnano>`、`agent-det-vm-<unixnano>`，均不超过本地 64 字符上限），并在测试结束时 best-effort 调用 `Store.Delete` 清理 FS 上的 Workspace，因此 FS 模式下可连续重复运行（注：`c3758d9` 初版 `w1-<testname>` 无时间戳且不清理，2026-12-30 独立审计实测第二轮全部报 `workspace already exists`，现已修正；断言未改动）。
 
 本地目录模式（验证 VM + virtiofs 挂载路径本身）：
 
@@ -435,21 +435,21 @@ go test ./internal/agent -run TestDeterministicAgentLocal -v
 11. **`fsclient/fstest` 为测试专用内存 FS**（非生产代码），实现契约 0–12：workspace 生命周期、sha256 ETag、`If-Match`/`If-None-Match`、`state_conflict` + 顶层 `current_etag`、`readonly_prefixes` 403、RFC 7396 merge-patch、COW 克隆、mode 保留、精确错误码。
 12. **真机测试环境变量**：`SANDBOXD_TEST_FS_URL`、`SANDBOXD_TEST_MOUNT_ROOT` 仅被 `internal/compute/real_vm_test.go` 与 `internal/agent/scripted_test.go` 读取（默认空 → 原行为，仍受 `SANDBOXD_TEST_VM=1` 控制）；`sandboxd` 二进制本身只读 `-fs-url`/`FS_BASE_URL`、`-mount-root`/`SANDBOXD_MOUNT_ROOT`。
 13. **`cmd/fsstub` 为真机联调用的目录后端契约桩**（非生产 FS）：把每个 Workspace 存成 `-root` 下真实目录 `<root>/<id>`，元数据（generation/created_at/readonly）仅内存保存、重启丢失；实现契约 0–12（`/healthz`、workspaces CRUD、clone、read/file/list/tree/delete/move、state GET/PUT/PATCH，含 sha256 ETag、CAS、`state_conflict`+顶层 `current_etag`、`readonly_prefix`、merge-patch、64MB 限制）。用途是让 `sandboxd -fs-url` + virtiofsd `--shared-dir=<root>/<id>` 的真实 VM 链路在真实 FS 就绪前可端到端验证。`cmd/fsstub/main_test.go` 覆盖其基本契约。
-14. **真机验证状态（2026-12-30 已在 `172.17.43.193` 完成）**：真实 Cloud Hypervisor + virtiofsd 下本地模式与 FS 模式（对 `cmd/fsstub`）的真实 microVM 测试及 sandboxd/wsctl 端到端均已通过，详见第 7 节。仍待与**真实 FS 服务**（非 `fsstub` 桩）对齐的点：FS 的 FUSE 挂载根 `/run/agentfs`（需 root/系统服务创建）、真实 FS 对 `GET /state`（不存在时）与 `409` 响应体的实际格式（若不同只需改 `fsclient` 适配层）、以及真实 LLM Agent 集成测试（`SANDBOXD_TEST_REAL_AGENT=1`，需要可用 Agent CLI，未执行）。
+14. **真机验证状态（2026-12-30 已在 `<kvm-host>` 完成）**：真实 Cloud Hypervisor + virtiofsd 下本地模式与 FS 模式（对 `cmd/fsstub`）的真实 microVM 测试及 sandboxd/wsctl 端到端均已通过，详见第 7 节。仍待与**真实 FS 服务**（非 `fsstub` 桩）对齐的点：FS 的 FUSE 挂载根 `/run/agentfs`（需 root/系统服务创建）、真实 FS 对 `GET /state`（不存在时）与 `409` 响应体的实际格式（若不同只需改 `fsclient` 适配层）、以及真实 LLM Agent 集成测试（`SANDBOXD_TEST_REAL_AGENT=1`，需要可用 Agent CLI，未执行）。
 
 ---
 
-## 7. 真机验证结果（2026-12-30，`cxr@172.17.43.193`）
+## 7. 真机验证结果（2026-12-30，`<user>@<kvm-host>`）
 
 ### 7.1 环境与 FS 现状
 
 | 项 | 实际情况 |
 |---|---|
-| 主机 | `server-desktop`，Linux 6.8.0-136-generic x86_64，192 核 / 251GB 内存 |
-| 用户/权限 | `uid=1004(cxr)`，属于 `kvm`、`docker` 组；`/dev/kvm` 存在（`crw-rw----+ root kvm`）；`sudo -n` 需要密码（无免密 sudo） |
+| 主机 | `<kvm-server>`，Linux 6.8.0-136-generic x86_64，192 核 / 251GB 内存 |
+| 用户/权限 | `uid=<uid>(<user>)`，属于 `kvm`、`docker` 组；`/dev/kvm` 存在（`crw-rw----+ root kvm`）；`sudo -n` 需要密码（无免密 sudo） |
 | 仓库 | `~/agent-sandbox`：`bin/cloud-hypervisor`、`bin/sandboxd-go`、`bin/wsctl`、`bin/bench-go`、`bin/compare`、`vendor/go/bin/go`（1.27.5）、`vendor/virtiofsd/usr/libexec/virtiofsd`、`vendor/kernel/...`、`images/initramfs.cpio.gz`、`images/rootfs.ext4` |
 | 代码同步 | 用 tar over ssh 将本地 `go.mod`、`cmd/`、`internal/`、`README.md`、`INVARIANTS.md`、`FILESYSTEM_REQUIREMENTS.md`、`OVERNIGHT_REPORT.md` 覆盖到 `~/agent-sandbox`（未触碰 `bin/`、`images/`、`vendor/`、`workspaces/`、`run/`） |
-| 真实 FS 服务 | **服务器上没有**：8790 无监听；`/run/agentfs` 不存在且 `cxr` 无权限创建（`mkdir: 权限不够`）；本地旁边目录 `agent_fs/agentfs` 仅到 M0（commit `55e0e86` "SQLite storage layer..."，只有 `pkg/storage`，无 HTTP/FUSE 服务） |
+| 真实 FS 服务 | **服务器上没有**：8790 无监听；`/run/agentfs` 不存在且 `<user>` 无权限创建（`mkdir: 权限不够`）；本地旁边目录 `agent_fs/agentfs` 仅到 M0（commit `55e0e86` "SQLite storage layer..."，只有 `pkg/storage`，无 HTTP/FUSE 服务） |
 | FS 模式替身 | 新增 `cmd/fsstub`（见 6.13），在服务器上以 `bin/fsstub -listen 127.0.0.1:8790 -root /tmp/agentfs` 启动；真机测试用 `SANDBOXD_TEST_FS_URL=http://127.0.0.1:8790`、`SANDBOXD_TEST_MOUNT_ROOT=/tmp/agentfs`（`/run/agentfs` 需 root，故改用 `/tmp/agentfs`） |
 
 服务器上执行的构建与本地单元测试（`export PATH=$HOME/agent-sandbox/vendor/go/bin:$PATH`）：
@@ -555,7 +555,7 @@ cd ~/agent-sandbox
 
 | 问题 | 处理 |
 |---|---|
-| FS 模式下真实 VM 测试原先共用固定 Workspace 名（`w1`、`agent-det-vm`）；本地模式每次用 `t.TempDir()` 不冲突，但 FS 持久化 Workspace，导致同一轮 `go test -run TestRealVM` 第二个用例起 `store.Create("w1")` 报 `workspace_exists`（首轮 5 个用例失败） | 测试隔离修复（commit `c3758d9`）：`internal/compute/real_vm_test.go` 增加 `realVMWorkspace(t)` 返回 `w1-<testname>`；`internal/agent/scripted_test.go` 的 `TestDeterministicAgentRealVM` 使用 `agent-det-vm-<unixnano>`。断言未改动；修复后本地模式与 FS 模式全绿 |
+| FS 模式下真实 VM 测试原先共用固定 Workspace 名（`w1`、`agent-det-vm`）；本地模式每次用 `t.TempDir()` 不冲突，但 FS 持久化 Workspace，导致同一轮 `go test -run TestRealVM` 第二个用例起 `store.Create("w1")` 报 `workspace_exists` | 初版修复（commit `c3758d9`）只给 `w1` 加了测试名、未加时间戳也未清理，后续审计实测同一 `fsstub` 第二轮 6 个 `TestRealVM*` 仍全部 `workspace already exists`；现已改为 `w1-<testname>-<unixnano>` 并加 `t.Cleanup` 删除 FS Workspace（`TestDeterministicAgentRealVM` 同样加清理）。断言未改动 |
 | 报告 5.3 初版命令有两处错误：`wsctl state set` 的第二个位置参数是文件/stdin 而非内联 JSON；`wsctl attach` 输出是缩进 JSON，`sed` 提取 `"compute_id":"..."` 匹配不到（导致 `wsctl detach ""` 报 405） | 已在本报告第 5.3 节改为 `echo ... \| wsctl state set ... -` 和 `grep '"compute_id"' \| sed ...`；服务器上按修正后的命令复跑全部通过（7.4） |
 
 真机验证过程中**未发现** `sandboxd` 的 FS 模式集成缺陷（除上述测试隔离与报告命令问题外，代码无需改动）。
