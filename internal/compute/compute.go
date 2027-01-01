@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"math"
+	"net/url"
 	"path"
 	"strings"
 	"sync"
@@ -25,6 +26,7 @@ type Compute struct {
 	Handle          runtime.Handle
 	State           string // attached | detaching | detached | destroyed
 	WorkspaceID     string
+	Branch          string
 	AttachMs        float64
 	WarmHit         bool
 	AttachBreakdown map[string]float64
@@ -39,6 +41,7 @@ type ComputeInfo struct {
 	Kind            string             `json:"kind"`
 	State           string             `json:"state"`
 	WorkspaceID     string             `json:"workspace_id"`
+	Branch          string             `json:"branch"`
 	AttachMs        float64            `json:"attach_ms"`
 	WarmHit         bool               `json:"warm_hit"`
 	AttachBreakdown map[string]float64 `json:"attach_breakdown"`
@@ -63,6 +66,7 @@ func (c *Compute) Info() ComputeInfo {
 		Kind:            c.Spec.Kind,
 		State:           c.State,
 		WorkspaceID:     c.WorkspaceID,
+		Branch:          normalizeBranch(c.Branch),
 		AttachMs:        c.AttachMs,
 		WarmHit:         c.WarmHit,
 		AttachBreakdown: bd,
@@ -96,6 +100,7 @@ type Latency struct {
 type ExecResponse struct {
 	Workspace       string             `json:"workspace"`
 	Spec            string             `json:"spec"`
+	Branch          string             `json:"branch"`
 	Stdout          string             `json:"stdout"`
 	Stderr          string             `json:"stderr"`
 	ExitCode        int                `json:"exit_code"`
@@ -129,6 +134,16 @@ type Manager struct {
 	// workspace as <mountRoot>/<workspaceID>. Empty means local-directory
 	// mode, where mountSource returns ws.Path.
 	mountRoot string
+	// branchMountRoot is the host directory of agentfsd --fuse-branch-root,
+	// exposing <branchMountRoot>/<workspaceID>/<url.PathEscape(branch)>.
+	branchMountRoot string
+}
+
+func normalizeBranch(branch string) string {
+	if branch == "" {
+		return "main"
+	}
+	return branch
 }
 
 // SetMountRoot configures the host mount root for external-FS mode. It must
@@ -139,17 +154,40 @@ func (m *Manager) SetMountRoot(root string) {
 	m.mu.Unlock()
 }
 
-// mountSource returns the host directory that virtiofsd should share for ws.
-// In external-FS mode this is <mountRoot>/<ws.ID>; in local mode it is the
-// workspace directory itself.
-func (m *Manager) mountSource(ws *workspace.Workspace) string {
+// SetBranchMountRoot configures the host root of the AgentFS branch FUSE mount.
+// It must be called before serving requests.
+func (m *Manager) SetBranchMountRoot(root string) {
+	m.mu.Lock()
+	m.branchMountRoot = root
+	m.mu.Unlock()
+}
+
+// mountSourceForBranch resolves the host directory virtiofsd should share for
+// ws on branch, checking that non-main branches are configured and exist in FS.
+func (m *Manager) mountSourceForBranch(ctx context.Context, ws *workspace.Workspace, branch string) (string, error) {
+	branch = normalizeBranch(branch)
 	m.mu.RLock()
 	root := m.mountRoot
+	branchRoot := m.branchMountRoot
 	m.mu.RUnlock()
-	if root != "" {
-		return path.Join(root, ws.ID)
+	if branch == "main" {
+		if root != "" {
+			return path.Join(root, ws.ID), nil
+		}
+		return ws.Path, nil
 	}
-	return ws.Path
+	if root == "" || branchRoot == "" || m.store == nil || !m.store.IsFS() {
+		return "", apierr.New(400, "branch_mount_not_configured",
+			"branch mounts require -fs-url, -mount-root and -branch-mount-root")
+	}
+	exists, err := m.store.BranchExists(ctx, ws.ID, branch)
+	if err != nil {
+		return "", err
+	}
+	if !exists {
+		return "", apierr.Newf(404, "branch_not_found", "branch not found: %s", branch)
+	}
+	return path.Join(branchRoot, ws.ID, url.PathEscape(branch)), nil
 }
 
 func NewManager(store *workspace.Store, rt runtime.Runtime, m *metrics.Metrics, warmPoolSizes map[string]int) (*Manager, error) {
@@ -172,15 +210,15 @@ func NewManager(store *workspace.Store, rt runtime.Runtime, m *metrics.Metrics, 
 		computes: map[string]*Compute{},
 	}
 	if wp != nil {
-		// The pool keys hot views by (spec, workspaceID); it resolves the
-		// host directory to share lazily through the manager so the pool
+		// The pool keys hot views by (spec, workspaceID, branch); it resolves
+		// the host directory to share lazily through the manager so the pool
 		// itself stays independent of storage paths.
-		wp.SetPathResolver(func(workspaceID string) (string, error) {
+		wp.SetPathResolver(func(workspaceID, branch string) (string, error) {
 			ws, err := store.Get(workspaceID)
 			if err != nil {
 				return "", err
 			}
-			return mgr.mountSource(ws), nil
+			return mgr.mountSourceForBranch(context.Background(), ws, branch)
 		})
 	}
 	return mgr, nil
@@ -227,8 +265,8 @@ func (m *Manager) EvictHotWorkspace(workspaceID string) {
 	}
 }
 
-// WaitHot blocks until a pre-attached ("hot") view for workspace is ready.
-func (m *Manager) WaitHot(workspaceID, specName string, timeout time.Duration) bool {
+// WaitHot blocks until a pre-attached ("hot") view for (workspace, branch) is ready.
+func (m *Manager) WaitHot(workspaceID, specName, branch string, timeout time.Duration) bool {
 	if m.pool == nil {
 		return false
 	}
@@ -239,7 +277,7 @@ func (m *Manager) WaitHot(workspaceID, specName string, timeout time.Duration) b
 	if err != nil {
 		return false
 	}
-	return m.pool.WaitHot(specName, ws.ID, timeout)
+	return m.pool.WaitHot(specName, ws.ID, branch, timeout)
 }
 
 func round2(v float64) float64 { return math.Round(v*100) / 100 }
@@ -274,8 +312,9 @@ func normalizeArgv(command string, argv []string) ([]string, error) {
 	return nil, apierr.New(400, "bad_request", "'cmd' or 'argv' is required")
 }
 
-func (m *Manager) Attach(ctx context.Context, workspaceID, specName string) (*Compute, AttachMeta, error) {
+func (m *Manager) Attach(ctx context.Context, workspaceID, specName, branch string) (*Compute, AttachMeta, error) {
 	t0 := time.Now()
+	branch = normalizeBranch(branch)
 	if specName == "" {
 		specName = models.DefaultSpec
 	}
@@ -290,6 +329,12 @@ func (m *Manager) Attach(ctx context.Context, workspaceID, specName string) (*Co
 	if err != nil {
 		return nil, AttachMeta{}, err
 	}
+	// Validate the branch before touching the hot cache so a deleted branch can
+	// never hit a stale hot view.
+	workspacePath, err := m.mountSourceForBranch(ctx, ws, branch)
+	if err != nil {
+		return nil, AttachMeta{}, err
+	}
 
 	computeID := newID("cmp_")
 	var handle runtime.Handle
@@ -299,7 +344,7 @@ func (m *Manager) Attach(ctx context.Context, workspaceID, specName string) (*Co
 	// Fast path: a hot view already has virtiofsd running and /workspace
 	// mounted inside a pre-booted VM. Acquiring it is just a map lookup.
 	if m.pool != nil {
-		if h, bd, ok := m.pool.AcquireHot(specName, ws.ID); ok {
+		if h, bd, ok := m.pool.AcquireHot(specName, ws.ID, branch); ok {
 			handle = h
 			breakdown = bd
 			warmHit = true
@@ -321,7 +366,7 @@ func (m *Manager) Attach(ctx context.Context, workspaceID, specName string) (*Co
 		computeID = handle.ComputeID()
 	}
 	if breakdown == nil {
-		breakdown, err = m.rt.AttachWorkspace(ctx, handle, ws.ID, m.mountSource(ws))
+		breakdown, err = m.rt.AttachWorkspace(ctx, handle, ws.ID, workspacePath)
 		if err != nil {
 			_ = handle.Destroy()
 			return nil, AttachMeta{}, apierr.New(500, "worker_error", err.Error())
@@ -337,6 +382,7 @@ func (m *Manager) Attach(ctx context.Context, workspaceID, specName string) (*Co
 		Handle:          handle,
 		State:           "attached",
 		WorkspaceID:     workspaceID,
+		Branch:          branch,
 		AttachMs:        msBetween(t0, tReady),
 		WarmHit:         warmHit,
 		AttachBreakdown: breakdown,
@@ -352,7 +398,7 @@ func (m *Manager) Attach(ctx context.Context, workspaceID, specName string) (*Co
 	m.mu.Unlock()
 	// Refill the hot cache in the background while this compute runs.
 	if m.pool != nil {
-		m.pool.EnsureHot(specName, ws.ID)
+		m.pool.EnsureHot(specName, ws.ID, branch)
 	}
 	return c, AttachMeta{AttachMs: c.AttachMs, WarmHit: warmHit, Breakdown: breakdown}, nil
 }
@@ -463,17 +509,18 @@ func (m *Manager) Destroy(computeID string) (map[string]any, error) {
 	return map[string]any{"compute_id": computeID, "state": "destroyed"}, nil
 }
 
-func (m *Manager) ExecRequest(ctx context.Context, workspaceID, command string, argv []string, specName string, keep bool, cwd string, env map[string]string, timeout *time.Duration, maxOutputBytes *int, t0 time.Time) (ExecResponse, error) {
+func (m *Manager) ExecRequest(ctx context.Context, workspaceID, branch, command string, argv []string, specName string, keep bool, cwd string, env map[string]string, timeout *time.Duration, maxOutputBytes *int, t0 time.Time) (ExecResponse, error) {
 	if t0.IsZero() {
 		t0 = time.Now()
 	}
+	branch = normalizeBranch(branch)
 	if specName == "" {
 		specName = models.DefaultSpec
 	}
 	if _, err := normalizeArgv(command, argv); err != nil {
 		return ExecResponse{}, err
 	}
-	c, meta, err := m.Attach(ctx, workspaceID, specName)
+	c, meta, err := m.Attach(ctx, workspaceID, specName, branch)
 	if err != nil {
 		return ExecResponse{}, err
 	}
@@ -505,6 +552,7 @@ func (m *Manager) ExecRequest(ctx context.Context, workspaceID, command string, 
 	resp := ExecResponse{
 		Workspace:       workspaceID,
 		Spec:            specName,
+		Branch:          branch,
 		Stdout:          res.Stdout,
 		Stderr:          res.Stderr,
 		ExitCode:        res.ExitCode,

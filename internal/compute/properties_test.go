@@ -121,7 +121,7 @@ func TestPropertyAttachComputeIDMatchesHandle(t *testing.T) {
 	}
 	seen := map[string]bool{}
 	proptest.Check(t, "compute-id-consistency", 20, func(r *rand.Rand) int { return r.Intn(2) }, func(_ int) error {
-		c, _, err := mgr.Attach(context.Background(), "w", "cpu.small")
+		c, _, err := mgr.Attach(context.Background(), "w", "cpu.small", "")
 		if err != nil {
 			return err
 		}

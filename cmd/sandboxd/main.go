@@ -53,15 +53,17 @@ func main() {
 	warmPool := flag.String("warm-pool", "", "pre-booted warm VM pool sizes, e.g. cpu.small=2,cpu.large=1")
 	fsURL := flag.String("fs-url", envOr("FS_BASE_URL", ""), "external FS base URL (empty = local directory mode)")
 	mountRoot := flag.String("mount-root", envOr("SANDBOXD_MOUNT_ROOT", ""), "host mount root of the external FS (default /run/agentfs when -fs-url is set)")
+	branchMountRoot := flag.String("branch-mount-root", envOr("SANDBOXD_BRANCH_MOUNT_ROOT", ""), "host branch mount root of agentfsd --fuse-branch-root (enables branch mounts)")
 	flag.Parse()
 
 	a, err := app.New(app.Options{
-		DataDir:       *dataDir,
-		RuntimeName:   *runtimeName,
-		ProjectRoot:   *root,
-		WarmPoolSizes: parseWarmPool(*warmPool),
-		FSBaseURL:     *fsURL,
-		MountRoot:     *mountRoot,
+		DataDir:         *dataDir,
+		RuntimeName:     *runtimeName,
+		ProjectRoot:     *root,
+		WarmPoolSizes:   parseWarmPool(*warmPool),
+		FSBaseURL:       *fsURL,
+		MountRoot:       *mountRoot,
+		BranchMountRoot: *branchMountRoot,
 	})
 	if err != nil {
 		log.Fatalf("init app: %v", err)
@@ -78,8 +80,11 @@ func main() {
 	fmt.Printf("runtime:  %s\n", a.RuntimeName)
 	fmt.Printf("data dir: %s\n", a.DataDir)
 	if a.FSBaseURL != "" {
-		fmt.Printf("fs url:   %s\n", a.FSBaseURL)
-		fmt.Printf("mount:    %s\n", a.MountRoot)
+		fmt.Printf("fs url:          %s\n", a.FSBaseURL)
+		fmt.Printf("mount:           %s\n", a.MountRoot)
+		if *branchMountRoot != "" {
+			fmt.Printf("branch mount:    %s\n", *branchMountRoot)
+		}
 	}
 	wsList := a.Store.List()
 	ids := make([]string, 0, len(wsList))

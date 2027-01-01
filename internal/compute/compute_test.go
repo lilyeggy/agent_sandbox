@@ -35,7 +35,7 @@ func TestExecOnceReadsWorkspaceAndReturnsCapacity(t *testing.T) {
 	if _, err := store.Write("w1", "plan.md", []byte("# Plan\n1. preprocess\n2. render\n")); err != nil {
 		t.Fatal(err)
 	}
-	resp, err := mgr.ExecRequest(context.Background(), "w1", "cat plan.md", nil, "", false, "", nil, nil, nil, time.Time{})
+	resp, err := mgr.ExecRequest(context.Background(), "w1", "", "cat plan.md", nil, "", false, "", nil, nil, nil, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,7 @@ func TestMultiWriterNoExclusiveLease(t *testing.T) {
 	if _, err := store.Create("w1"); err != nil {
 		t.Fatal(err)
 	}
-	res, err := mgr.ExecRequest(context.Background(), "w1", "echo held > lock.txt && cat lock.txt", nil, "", true, "", nil, nil, nil, time.Time{})
+	res, err := mgr.ExecRequest(context.Background(), "w1", "", "echo held > lock.txt && cat lock.txt", nil, "", true, "", nil, nil, nil, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +70,7 @@ func TestMultiWriterNoExclusiveLease(t *testing.T) {
 	if _, err := store.Write("w1", "external.txt", []byte("external edit")); err != nil {
 		t.Fatalf("API write while attached should be allowed: %v", err)
 	}
-	res2, err := mgr.ExecRequest(context.Background(), "w1", "cat lock.txt external.txt", nil, "cpu.large", false, "", nil, nil, nil, time.Time{})
+	res2, err := mgr.ExecRequest(context.Background(), "w1", "", "cat lock.txt external.txt", nil, "cpu.large", false, "", nil, nil, nil, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,7 @@ func TestGPUSpecRejectedAndBadRequests(t *testing.T) {
 	if _, err := store.Create("w1"); err != nil {
 		t.Fatal(err)
 	}
-	_, err := mgr.ExecRequest(context.Background(), "w1", "echo hi", nil, "gpu.render", false, "", nil, nil, nil, time.Time{})
+	_, err := mgr.ExecRequest(context.Background(), "w1", "", "echo hi", nil, "gpu.render", false, "", nil, nil, nil, time.Time{})
 	var ae *apierr.Error
 	if !errors.As(err, &ae) || ae.Status != 501 || ae.Code != "unsupported_spec" {
 		t.Fatalf("gpu error = %v", err)
@@ -106,7 +106,7 @@ func TestGPUSpecRejectedAndBadRequests(t *testing.T) {
 	if len(mgr.ListComputes()) != 0 {
 		t.Fatal("failed attach should not leave computes")
 	}
-	_, err = mgr.ExecRequest(context.Background(), "w1", "", nil, "", false, "", nil, nil, nil, time.Time{})
+	_, err = mgr.ExecRequest(context.Background(), "w1", "", "", nil, "", false, "", nil, nil, nil, time.Time{})
 	if !errors.As(err, &ae) || ae.Status != 400 {
 		t.Fatalf("bad request error = %v", err)
 	}
@@ -114,7 +114,7 @@ func TestGPUSpecRejectedAndBadRequests(t *testing.T) {
 	if !errors.As(err, &ae) || ae.Status != 404 {
 		t.Fatalf("missing compute error = %v", err)
 	}
-	res, err := mgr.ExecRequest(context.Background(), "w1", "echo hi", nil, "", true, "", nil, nil, nil, time.Time{})
+	res, err := mgr.ExecRequest(context.Background(), "w1", "", "echo hi", nil, "", true, "", nil, nil, nil, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +141,7 @@ func TestLocalWarmPool(t *testing.T) {
 	if st := mgr.PoolStatus()["cpu.small"]; st.Idle != 1 {
 		t.Fatalf("pool status = %+v", st)
 	}
-	res, err := mgr.ExecRequest(context.Background(), "wp", "cat a.txt", nil, "", false, "", nil, nil, nil, time.Time{})
+	res, err := mgr.ExecRequest(context.Background(), "wp", "", "cat a.txt", nil, "", false, "", nil, nil, nil, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +151,7 @@ func TestLocalWarmPool(t *testing.T) {
 	if !mgr.WarmUp(5 * time.Second) {
 		t.Fatal("replenish timed out")
 	}
-	res2, err := mgr.ExecRequest(context.Background(), "wp", "cat a.txt", nil, "", false, "", nil, nil, nil, time.Time{})
+	res2, err := mgr.ExecRequest(context.Background(), "wp", "", "cat a.txt", nil, "", false, "", nil, nil, nil, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,12 +165,12 @@ func TestArgvAndTimeout(t *testing.T) {
 	if _, err := store.Create("w1"); err != nil {
 		t.Fatal(err)
 	}
-	res, err := mgr.ExecRequest(context.Background(), "w1", "", []string{"/bin/sh", "-c", "echo argv-ok"}, "", false, "", nil, nil, nil, time.Time{})
+	res, err := mgr.ExecRequest(context.Background(), "w1", "", "", []string{"/bin/sh", "-c", "echo argv-ok"}, "", false, "", nil, nil, nil, time.Time{})
 	if err != nil || res.ExitCode != 0 || strings.TrimSpace(res.Stdout) != "argv-ok" {
 		t.Fatalf("argv exec: %+v err=%v", res, err)
 	}
 	timeout := 100 * time.Millisecond
-	timed, err := mgr.ExecRequest(context.Background(), "w1", "sleep 1", nil, "", false, "", nil, &timeout, nil, time.Time{})
+	timed, err := mgr.ExecRequest(context.Background(), "w1", "", "sleep 1", nil, "", false, "", nil, &timeout, nil, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}

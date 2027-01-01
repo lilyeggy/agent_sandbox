@@ -205,6 +205,21 @@ func (c *Client) GetWorkspace(ctx context.Context, id string) (WorkspaceInfo, er
 	return out, err
 }
 
+type BranchInfo struct {
+	Name string `json:"name"`
+}
+
+func (c *Client) ListBranches(ctx context.Context, id string) ([]BranchInfo, error) {
+	var out struct {
+		Branches []BranchInfo `json:"branches"`
+	}
+	_, _, err := c.do(ctx, http.MethodGet, wsBase(id)+"/branches", nil, nil, nil, &out)
+	if err != nil {
+		return nil, err
+	}
+	return out.Branches, nil
+}
+
 func (c *Client) DeleteWorkspace(ctx context.Context, id string) error {
 	_, _, err := c.do(ctx, http.MethodDelete, wsBase(id), nil, nil, nil, nil)
 	return err

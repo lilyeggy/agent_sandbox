@@ -12,13 +12,14 @@ import (
 )
 
 type Options struct {
-	DataDir       string
-	RuntimeName   string
-	Runtime       runtime.Runtime
-	ProjectRoot   string
-	WarmPoolSizes map[string]int
-	FSBaseURL     string
-	MountRoot     string
+	DataDir         string
+	RuntimeName     string
+	Runtime         runtime.Runtime
+	ProjectRoot     string
+	WarmPoolSizes   map[string]int
+	FSBaseURL       string
+	MountRoot       string
+	BranchMountRoot string
 }
 
 // DefaultMountRoot is the host directory where the external FS exposes
@@ -105,6 +106,9 @@ func New(opts Options) (*App, error) {
 		// FS mode: virtiofsd shares <MountRoot>/<ws.ID> instead of the local
 		// workspace directory. Local mode keeps mountSource == ws.Path.
 		mgr.SetMountRoot(opts.MountRoot)
+		if opts.BranchMountRoot != "" {
+			mgr.SetBranchMountRoot(opts.BranchMountRoot)
+		}
 	}
 	return &App{
 		DataDir:     dataDir,

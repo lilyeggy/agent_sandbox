@@ -190,7 +190,7 @@ func TestPropertyHotPoolBoundedAndDestroyed(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		p.SetPathResolver(func(id string) (string, error) { return "/workspaces/" + id, nil })
+		p.SetPathResolver(func(id, _ string) (string, error) { return "/workspaces/" + id, nil })
 		p.retryDelay = 0
 		p.maxHot = 2
 		if !p.WaitReady(5 * time.Second) {
@@ -200,8 +200,8 @@ func TestPropertyHotPoolBoundedAndDestroyed(t *testing.T) {
 		var acquired []runtime.Handle
 		for i := 0; i < nWorkspaces; i++ {
 			ws := fmt.Sprintf("ws%d", i)
-			key := hotKey{spec: "cpu.small", workspaceID: ws}
-			p.EnsureHot("cpu.small", ws)
+			key := makeHotKey("cpu.small", ws, "")
+			p.EnsureHot("cpu.small", ws, "")
 			deadline := time.Now().Add(2 * time.Second)
 			for time.Now().Before(deadline) {
 				p.mu.Lock()
@@ -226,7 +226,7 @@ func TestPropertyHotPoolBoundedAndDestroyed(t *testing.T) {
 			if nHot > p.maxHot {
 				return proptest.Errorf("hot keys %d > max %d", nHot, p.maxHot)
 			}
-			if h, _, ok := p.AcquireHot("cpu.small", ws); ok {
+			if h, _, ok := p.AcquireHot("cpu.small", ws, ""); ok {
 				acquired = append(acquired, h)
 			}
 		}

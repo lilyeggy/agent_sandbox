@@ -371,6 +371,7 @@ func (s *Server) cloneWorkspace(w http.ResponseWriter, r *http.Request) error {
 
 type execBody struct {
 	Workspace      string            `json:"workspace"`
+	Branch         string            `json:"branch"`
 	Cmd            *string           `json:"cmd"`
 	Command        *string           `json:"command"`
 	Argv           []string          `json:"argv"`
@@ -405,7 +406,7 @@ func (s *Server) execOnce(w http.ResponseWriter, r *http.Request) error {
 		return apierr.New(400, "bad_request", "'cmd' or 'argv' is required")
 	}
 	resp, err := s.app.Manager.ExecRequest(
-		r.Context(), req.Workspace, pickCommand(req.Cmd, req.Command), req.Argv,
+		r.Context(), req.Workspace, req.Branch, pickCommand(req.Cmd, req.Command), req.Argv,
 		req.Spec, req.Keep, req.Cwd, req.Env, secondsToDuration(req.Timeout), req.MaxOutputBytes, t0,
 	)
 	if err != nil {
@@ -418,6 +419,7 @@ func (s *Server) attachCompute(w http.ResponseWriter, r *http.Request) error {
 	var req struct {
 		Workspace string `json:"workspace"`
 		Spec      string `json:"spec"`
+		Branch    string `json:"branch"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		return err
@@ -425,7 +427,7 @@ func (s *Server) attachCompute(w http.ResponseWriter, r *http.Request) error {
 	if req.Workspace == "" {
 		return apierr.New(400, "bad_request", "'workspace' is required")
 	}
-	c, meta, err := s.app.Manager.Attach(r.Context(), req.Workspace, req.Spec)
+	c, meta, err := s.app.Manager.Attach(r.Context(), req.Workspace, req.Spec, req.Branch)
 	if err != nil {
 		return err
 	}

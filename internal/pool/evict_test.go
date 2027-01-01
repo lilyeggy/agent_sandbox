@@ -30,14 +30,14 @@ func TestEvictWorkspaceRemovesOnlyTargetHotEntries(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.retryDelay = 0
-	p.SetPathResolver(func(id string) (string, error) { return "/workspaces/" + id, nil })
+	p.SetPathResolver(func(id, _ string) (string, error) { return "/workspaces/" + id, nil })
 	if !p.WaitReady(5 * time.Second) {
 		t.Fatalf("warm up timeout: %+v", p.Status())
 	}
-	key1 := hotKey{spec: "cpu.small", workspaceID: "w1"}
-	key2 := hotKey{spec: "cpu.small", workspaceID: "w2"}
-	p.EnsureHot("cpu.small", "w1")
-	p.EnsureHot("cpu.small", "w2")
+	key1 := makeHotKey("cpu.small", "w1", "")
+	key2 := makeHotKey("cpu.small", "w2", "")
+	p.EnsureHot("cpu.small", "w1", "")
+	p.EnsureHot("cpu.small", "w2", "")
 	waitHotKey(t, p, key1)
 	waitHotKey(t, p, key2)
 
@@ -70,10 +70,10 @@ func TestEvictWorkspaceRemovesOnlyTargetHotEntries(t *testing.T) {
 	if h2.destroyed.Load() != 0 {
 		t.Fatal("w2 handle must not be destroyed by evicting w1")
 	}
-	if _, _, ok := p.AcquireHot("cpu.small", "w1"); ok {
+	if _, _, ok := p.AcquireHot("cpu.small", "w1", ""); ok {
 		t.Fatal("AcquireHot(w1) should miss after eviction")
 	}
-	h, _, ok := p.AcquireHot("cpu.small", "w2")
+	h, _, ok := p.AcquireHot("cpu.small", "w2", "")
 	if !ok || h.(*fakeHandle) != h2 {
 		t.Fatal("AcquireHot(w2) should return the preserved handle")
 	}
@@ -91,12 +91,12 @@ func TestEvictWorkspaceInvalidatesInFlightSpawn(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.retryDelay = 0
-	p.SetPathResolver(func(id string) (string, error) { return "/workspaces/" + id, nil })
+	p.SetPathResolver(func(id, _ string) (string, error) { return "/workspaces/" + id, nil })
 	if !p.WaitReady(5 * time.Second) {
 		t.Fatalf("warm up timeout: %+v", p.Status())
 	}
-	key := hotKey{spec: "cpu.small", workspaceID: "w1"}
-	p.EnsureHot("cpu.small", "w1")
+	key := makeHotKey("cpu.small", "w1", "")
+	p.EnsureHot("cpu.small", "w1", "")
 	// Wait until the hot spawn is in flight (handle popped from idle, attach slow).
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
@@ -152,12 +152,12 @@ func TestEvictWorkspaceUnknownOrEmptyIsNoop(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.retryDelay = 0
-	p.SetPathResolver(func(id string) (string, error) { return "/workspaces/" + id, nil })
+	p.SetPathResolver(func(id, _ string) (string, error) { return "/workspaces/" + id, nil })
 	if !p.WaitReady(5 * time.Second) {
 		t.Fatalf("warm up timeout: %+v", p.Status())
 	}
-	key := hotKey{spec: "cpu.small", workspaceID: "w1"}
-	p.EnsureHot("cpu.small", "w1")
+	key := makeHotKey("cpu.small", "w1", "")
+	p.EnsureHot("cpu.small", "w1", "")
 	waitHotKey(t, p, key)
 	p.EvictWorkspace("")
 	p.EvictWorkspace("does-not-exist")
@@ -182,7 +182,7 @@ func TestConcurrentHotAcquireEnsureAndEvict(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.retryDelay = 0
-	p.SetPathResolver(func(id string) (string, error) { return "/workspaces/" + id, nil })
+	p.SetPathResolver(func(id, _ string) (string, error) { return "/workspaces/" + id, nil })
 	if !p.WaitReady(5 * time.Second) {
 		t.Fatalf("warm up timeout: %+v", p.Status())
 	}
@@ -202,8 +202,8 @@ func TestConcurrentHotAcquireEnsureAndEvict(t *testing.T) {
 					return
 				default:
 				}
-				p.EnsureHot("cpu.small", "w1")
-				if h, _, ok := p.AcquireHot("cpu.small", "w1"); ok {
+				p.EnsureHot("cpu.small", "w1", "")
+				if h, _, ok := p.AcquireHot("cpu.small", "w1", ""); ok {
 					fh, ok := h.(*fakeHandle)
 					if !ok {
 						t.Errorf("unexpected handle type %T", h)
@@ -250,7 +250,7 @@ func TestConcurrentHotAcquireEnsureAndEvict(t *testing.T) {
 
 	// Final eviction: no entry for w1, and every in-flight spawn (if any)
 	// drains without publishing or leaking a handle.
-	key := hotKey{spec: "cpu.small", workspaceID: "w1"}
+	key := makeHotKey("cpu.small", "w1", "")
 	p.EvictWorkspace("w1")
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {

@@ -259,8 +259,8 @@ scp -r go.mod cmd internal README.md INVARIANTS.md <user>@<kvm-host>:~/agent-san
 | PUT | `/workspaces/{id}/state` | 覆盖 Agent 状态（JSON 对象；支持 `If-Match` / `If-None-Match: *`） |
 | PATCH | `/workspaces/{id}/state` | 合并更新 Agent 状态（RFC 7396 merge-patch，`null` 删除键；支持 `If-Match`） |
 | POST | `/workspaces/{id}/clone` | 复制 Workspace（占位） |
-| POST | `/exec` | `{"workspace":"demo","cmd":"cat plan.md","spec":"cpu.small","keep":false}`；一次性 attach→exec→detach；也支持 `argv`、`cwd`、`env`、`timeout`、`max_output_bytes` |
-| POST | `/computes` | 显式 attach：`{"workspace":"demo","spec":"cpu.large"}`，返回 compute + attach_ms |
+| POST | `/exec` | `{"workspace":"demo","branch":"feature/login","cmd":"cat plan.md","spec":"cpu.small","keep":false}`；一次性 attach→exec→detach；也支持 `argv`、`cwd`、`env`、`timeout`、`max_output_bytes` |
+| POST | `/computes` | 显式 attach：`{"workspace":"demo","spec":"cpu.large","branch":"feature/login"}`，返回 compute + attach_ms |
 | POST | `/computes/{id}/exec` | 在 keep 住的 Compute 上继续执行 |
 | POST | `/computes/{id}/detach` | 销毁 VM + virtiofsd，释放资源 |
 | POST | `/computes/{id}/destroy` | 强制销毁 |
@@ -268,6 +268,17 @@ scp -r go.mod cmd internal README.md INVARIANTS.md <user>@<kvm-host>:~/agent-san
 | GET | `/metrics` | 延迟汇总 + 原始记录 |
 
 `spec` 可省略，默认 `cpu.small`；`gpu.render` 在 v1 返回 501。
+
+### 按分支挂载 AgentFS（virtiofs 直通）
+
+`agentfsd` 同时提供 `--fuse-root <mainFuseRoot>` 与 `--fuse-branch-root <branchFuseRoot>` 时，`sandboxd` 可用 `-branch-mount-root <branchFuseRoot>`（或环境变量 `SANDBOXD_BRANCH_MOUNT_ROOT`）启用分支挂载；需与 `-fs-url`、`-mount-root` 一起配置。
+
+- `POST /computes` 与 `POST /exec` 新增可选 `"branch"` 字段；省略或 `"main"` 归一化为 `main`，挂载源仍是 `<mount-root>/<wsID>`（行为与旧版完全一致）。非 `main` 分支挂载源为 `<branch-mount-root>/<wsID>/<url.PathEscape(branch)>`（例如 `feature/login` → `feature%2Flogin`），`ComputeInfo.Branch` / `ExecResponse.Branch` 返回归一化分支名。
+- 分支必须先由 Agent 直接调用 AgentFS HTTP（`POST /v1/workspaces/{id}/branches`）创建；`sandboxd` 只通过 `GET /v1/workspaces/{id}/branches` 元数据校验存在性，不存在返回 HTTP 404 `branch_not_found`。未配置分支挂载根或本地模式请求非 `main` 分支返回 HTTP 400 `branch_mount_not_configured`。`sandboxd` 的 `/workspaces/{id}/files`、`/state` 等接口不变，仍只操作 `main`；Agent 读写分支文件/建删分支直接调 AgentFS HTTP（`?branch=`）。
+- 热视图 key 变为 `(spec, workspaceID, branch)`；`EvictWorkspace` 仍驱逐该工作区全部分支的热视图。
+- 文件数据通路为 `VM → virtiofs → virtiofsd → 宿主机分支 FUSE → agentfsd`，**文件字节不经过 `sandboxd` 进程内存**（`sandboxd` 只做控制面编排）。注意分支根目录本身不允许 `chmod` / `rename` / `unlink` / `rmdir` / `setattr`（EPERM），分支内部普通文件与子目录读写正常。
+- 分支挂载面 `.agent` 只读取决于工作区创建时的 `readonly_prefixes` 是否包含 `/.agent`：`sandboxd` 的 `POST /workspaces`（`workspace.Store.Create`，FS 模式）会自动传 `readonly_prefixes: ["/.agent"]`；绕过 `sandboxd` 直接调用 `agentfsd` `POST /v1/workspaces` 的调用方必须自行传 `"readonly_prefixes":["/.agent"]`，否则 `.agent` 不返回 `EROFS`。配置后 guest 写 `/workspace/.agent/...` 返回 `EROFS`（`Read-only file system`），API `/state` 写入仍对 guest 实时可见。
+- guest 用普通 `>` 覆盖写入更短内容依赖 `agentfsd` 包含 FUSE Setattr handle truncate 修复（分支 `fix/fuse-setattr-truncate`）；旧版 `agentfsd` 覆盖成更短内容时可能残留旧尾部字节。
 
 ## 指标口径
 

@@ -62,6 +62,9 @@ func NewFSStoreWithClient(c *fsclient.Client, mountRoot string) *Store {
 
 func (s *Store) isFS() bool { return s.fs != nil }
 
+// IsFS reports whether the store is backed by the external FS HTTP API.
+func (s *Store) IsFS() bool { return s.isFS() }
+
 func (s *Store) fsMountPath(id string) string {
 	if s.mountRoot == "" {
 		return ""
@@ -223,6 +226,24 @@ func (s *Store) Get(id string) (*Workspace, error) {
 		return nil, apierr.Newf(404, "not_found", "workspace not found: %s", id)
 	}
 	return ws, nil
+}
+
+// BranchExists reports whether branch exists in a workspace. It only queries
+// FS metadata; in local mode only "main" exists.
+func (s *Store) BranchExists(ctx context.Context, id, branch string) (bool, error) {
+	if s.fs == nil {
+		return branch == "main", nil
+	}
+	branches, err := s.fs.ListBranches(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	for _, b := range branches {
+		if b.Name == branch {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (s *Store) List() []*Workspace {

@@ -143,6 +143,17 @@ agentfs 版本：M4 代码树（M4 提交 `5acfeb5` 之后的文档提交 HEAD `
   - 步骤：API `PutState(IfNoneMatch="*")` 初始化 → 断言通用 `store.Write` 写 `.agent/state.json` 返回 `403 readonly_prefix` → `mgr.Attach` 起真实 microVM → guest 读 state → guest 覆写 `.agent/state.json` 断言退出码非 0 且 stderr 含 `Read-only file system` → API 读回确认内容未变 → 带最新 ETag `PatchState` → guest 在同一挂载上再次 `cat` 读到新值。测试结束自动 `Detach` 并删除 FS Workspace。
   - 测试名以 `TestRealVM` 开头，因此原有 `-run '^TestRealVM'` 命令无需改变即可在 FS 模式下自动覆盖。
 
+## 4.1 按分支挂载 AgentFS（virtiofs 直通分支 FUSE 目录）
+
+`agentfsd` 带 `--fuse-root <mainFuseRoot> --fuse-branch-root <branchFuseRoot>` 启动时，`sandboxd` 增加 `-branch-mount-root <branchFuseRoot>`（环境变量 `SANDBOXD_BRANCH_MOUNT_ROOT`），需与 `-fs-url`、`-mount-root` 同时配置。
+
+- `POST /computes`、`POST /exec` 新增可选 `"branch"` 字段；`""` 与 `"main"` 归一化为 `main`，挂载源保持 `<mount-root>/<wsID>`；非 `main` 分支挂载源为 `<branch-mount-root>/<wsID>/<url.PathEscape(branch)>`，如 `feature/login` → `feature%2Flogin`。`ComputeInfo.Branch` 与 `ExecResponse.Branch` 返回归一化分支名。
+- 非 `main` 分支通过 `GET /v1/workspaces/{id}/branches` 仅校验元数据（不读文件内容）；分支必须先由 Agent 直接调 AgentFS HTTP 创建，否则返回 HTTP 404 `branch_not_found`。未配置分支挂载根或本地模式请求非 `main` 分支返回 HTTP 400 `branch_mount_not_configured`。`sandboxd` 原有 `/workspaces/{id}/files`、`/state` 等 HTTP 文件接口及 `fsclient` 读写方法均不变，Agent 直接读写分支文件/建删分支走 AgentFS HTTP（`?branch=`）。
+- 热视图缓存 key 变为 `(spec, workspaceID, branch)`，删除工作区时仍按 `workspaceID` 驱逐该工作区所有分支的热视图。
+- 文件数据通路：`VM → virtiofs → virtiofsd → 宿主机分支 FUSE → agentfsd`，文件字节不经过 `sandboxd` 进程内存。分支根目录本身不允许 `chmod`/`rename`/`unlink`/`rmdir`/`setattr`（EPERM），分支内部文件/子目录读写、创建、`mkdir`、`mv`、执行正常。
+- 分支挂载面 `.agent` 只读取决于工作区创建时的 `readonly_prefixes` 是否包含 `/.agent`：`sandboxd` 的 `POST /workspaces`（`workspace.Store.Create`，FS 模式）会自动传 `readonly_prefixes: ["/.agent"]`；绕过 `sandboxd` 直接调 `agentfsd` `POST /v1/workspaces` 的调用方必须自行传 `"readonly_prefixes":["/.agent"]`，否则 `.agent` 不返回 `EROFS`。配置后 guest 写 `/workspace/.agent/...` 返回 `EROFS`（`Read-only file system`），API `/state` 写入对 guest 实时可见。
+- guest 用普通 `>` 覆盖写入更短内容依赖 `agentfsd` 包含 FUSE Setattr handle truncate 修复（分支 `fix/fuse-setattr-truncate`）；旧版 `agentfsd` 覆盖成更短内容时可能残留旧尾部字节。
+
 ## 5. 验证结果（明确区分环境）
 
 ### 5.1 本地验证：Windows 上的 WSL2（Go 1.27.5，无 `/dev/kvm`，非 microVM）
